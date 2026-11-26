@@ -206,10 +206,12 @@ func copyFile(source, target string) error {
 
 func truncateCloseFile(f *os.File, offset int64) error {
 	if err := f.Truncate(offset); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("failed to truncate at: %d; log file: %s; error: %w", offset, f.Name(), err)
 	}
 
 	if err := f.Sync(); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("failed to sync log file: %s; error: %w", f.Name(), err)
 	}
 
