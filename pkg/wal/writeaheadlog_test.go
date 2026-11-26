@@ -281,6 +281,29 @@ func TestWriteAheadLogFile_Append(t *testing.T) {
 		verifyAppend(t, logger, dirPath, expectedFileName, crc, rec1, rec2)
 	})
 
+	t.Run("Failed file switch closes the writer", func(t *testing.T) {
+		wal, err := Create(logger, t.TempDir(), nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = wal.Close() })
+
+		// Reopen the current file read-only so Seek succeeds but Truncate fails.
+		path := wal.logFile.Name()
+		require.NoError(t, wal.logFile.Close())
+		wal.logFile, err = os.Open(path)
+		require.NoError(t, err)
+
+		require.ErrorContains(t, wal.switchFiles(), "failed to truncate")
+		require.Nil(t, wal.logFile)
+		require.ErrorIs(t, wal.Append([]byte("next"), false), os.ErrClosed)
+		require.ErrorIs(t, wal.TruncateTo(), os.ErrClosed)
+
+		dir := wal.dirFile
+		require.ErrorIs(t, wal.Close(), os.ErrClosed)
+		_, err = dir.Stat()
+		require.ErrorIs(t, err, os.ErrClosed)
+		require.NoError(t, wal.Close())
+	})
+
 	t.Run("File switch", func(t *testing.T) {
 		dirPath := filepath.Join(testDir, "switch")
 
