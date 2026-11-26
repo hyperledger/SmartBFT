@@ -7,6 +7,7 @@ package wal
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -20,6 +21,46 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 )
+
+type syncFailingFile struct {
+	*os.File
+	syncErr  error
+	closeErr error
+}
+
+func (f syncFailingFile) Sync() error { return f.syncErr }
+
+func (f syncFailingFile) Close() error {
+	return errors.Join(f.File.Close(), f.closeErr)
+}
+
+func TestTruncateCloseFile(t *testing.T) {
+	t.Run("Truncate fails", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "wal")
+		require.NoError(t, os.WriteFile(path, []byte("data"), walFilePermPrivateRW))
+		f, err := os.Open(path)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = f.Close() })
+
+		require.ErrorContains(t, truncateCloseFile(f, 0), "failed to truncate")
+		_, err = f.Stat()
+		require.ErrorIs(t, err, os.ErrClosed)
+	})
+
+	t.Run("Sync and Close fail", func(t *testing.T) {
+		f, err := os.CreateTemp(t.TempDir(), "wal")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = f.Close() })
+		syncErr := errors.New("sync failed")
+		closeErr := errors.New("close failed")
+
+		err = truncateCloseFile(syncFailingFile{f, syncErr, closeErr}, 0)
+		require.ErrorIs(t, err, syncErr)
+		require.ErrorIs(t, err, closeErr)
+		_, err = f.Stat()
+		require.ErrorIs(t, err, os.ErrClosed)
+	})
+}
 
 func TestWALUtil(t *testing.T) {
 	basicLog, err := zap.NewDevelopment()
