@@ -399,12 +399,9 @@ func (pm *ProposalMaker) NewProposer(leader, proposalSequence, viewNum, decision
 		startsWith = carried
 	}
 
-	// Published after the restore, which can move the view to a later sequence.
-	view.ViewSequences.Store(ViewSequence{
-		ViewActive:      true,
-		ProposalSeq:     view.ProposalSequence,
-		DecisionsInView: view.DecisionsInView,
-	})
+	// Published after the restore, which can move the view to a later sequence
+	view.carriedAtStart = startsWith
+	view.publishSequence(true)
 
 	view.MetricsView.ViewNumber.Set(float64(view.Number))
 	view.MetricsView.LeaderID.Set(float64(view.LeaderID))
@@ -437,8 +434,10 @@ func carriedInto(view *View) *types.Proposal {
 // ViewSequence indicates if a view is currently active and its current proposal sequence
 type ViewSequence struct {
 	ViewActive      bool
+	ViewNum         uint64
 	ProposalSeq     uint64
-	DecisionsInView uint64 // the decisions the view counted before ProposalSeq
+	DecisionsInView uint64          // the decisions the view counted before ProposalSeq
+	Carried         *types.Proposal // the proposal carried into the view at ProposalSeq, if it is still there
 }
 
 // MsgToString converts a given message to a printable string
@@ -457,6 +456,8 @@ func MsgToString(m *protos.Message) string {
 		return heartBeatToString(m.GetHeartBeat())
 	case *protos.Message_HeartBeatResponse:
 		return heartBeatResponseToString(m.GetHeartBeatResponse())
+	case *protos.Message_StateTransferResponse:
+		return stateTransferResponseToString(m.GetStateTransferResponse())
 	default:
 		return m.String()
 	}
@@ -517,6 +518,18 @@ func heartBeatResponseToString(hbr *protos.HeartBeatResponse) string {
 	}
 
 	return fmt.Sprintf("<HeartBeatResponse with view: %d", hbr.GetView())
+}
+
+func stateTransferResponseToString(response *protos.StateTransferResponse) string {
+	if response == nil {
+		return "empty StateTransferResponse"
+	}
+	if response.GetCarried() == nil {
+		return fmt.Sprintf("<StateTransferResponse with view: %d, seq: %d>", response.GetViewNum(), response.GetSequence())
+	}
+
+	return fmt.Sprintf("<StateTransferResponse with view: %d, seq: %d, carried payload of %d bytes>",
+		response.GetViewNum(), response.GetSequence(), len(response.GetCarried().GetPayload()))
 }
 
 type blacklist struct {

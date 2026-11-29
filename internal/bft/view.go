@@ -99,6 +99,7 @@ type View struct {
 	Carried *types.Proposal
 	// Runtime
 	lastVotedProposalByID map[uint64]*protos.Commit
+	carriedAtStart        *types.Proposal // the carried proposal the view started with, if any
 	incMsgs               chan *incMsg
 	myProposalSig         *types.Signature
 	inFlightProposal      *types.Proposal
@@ -269,13 +270,7 @@ func (v *View) processMsg(sender uint64, m *protos.Message) {
 
 func (v *View) run() {
 	defer v.viewEnded.Done()
-	defer func() {
-		v.ViewSequences.Store(ViewSequence{
-			ProposalSeq:     v.ProposalSequence,
-			DecisionsInView: v.DecisionsInView,
-			ViewActive:      false,
-		})
-	}()
+	defer v.publishSequence(false)
 	for {
 		select {
 		case <-v.abortChan:
@@ -921,6 +916,16 @@ func (v *View) decide(proposal *types.Proposal, signatures []types.Signature, re
 	v.Decider.Decide(*proposal, signatures, requests)
 }
 
+// publishSequence publishes the view's sequence, and the carried proposal the view started with while the view is at
+// its sequence, also once the view stops, since the controller restarts the view there with it.
+func (v *View) publishSequence(active bool) {
+	viewSequence := ViewSequence{ViewActive: active, ViewNum: v.Number, ProposalSeq: v.ProposalSequence, DecisionsInView: v.DecisionsInView}
+	if v.carriedAtStart != nil && carriedFor(v.carriedAtStart, v.ProposalSequence) {
+		viewSequence.Carried = v.carriedAtStart
+	}
+	v.ViewSequences.Store(viewSequence)
+}
+
 // startNextSeq moves the view to its next sequence, and counts the decision in the view if it should (countsInView).
 func (v *View) startNextSeq(countDecision bool) {
 	prevSeq := v.ProposalSequence
@@ -929,7 +934,6 @@ func (v *View) startNextSeq(countDecision bool) {
 	if countDecision {
 		v.DecisionsInView++
 	}
-
 	nextSeq := v.ProposalSequence
 
 	// Publish the sequence this view is about to propose next. Without this the stored
@@ -938,7 +942,7 @@ func (v *View) startNextSeq(countDecision bool) {
 	// follower that compares its own sequence against it - ends up comparing a decided
 	// sequence against a proposal sequence, which hides a follower that is behind by
 	// exactly the sequence in flight.
-	v.ViewSequences.Store(ViewSequence{ProposalSeq: nextSeq, DecisionsInView: v.DecisionsInView, ViewActive: true})
+	v.publishSequence(true)
 
 	v.MetricsView.ProposalSequence.Set(float64(v.ProposalSequence))
 	v.MetricsView.DecisionsInView.Set(float64(v.DecisionsInView))

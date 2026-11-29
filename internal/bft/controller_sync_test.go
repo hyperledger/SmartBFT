@@ -234,7 +234,7 @@ func TestSyncPastADecisionOfAnEarlierView(t *testing.T) {
 			require.Equal(t, uint64(3), restarted.LeaderID)
 			require.Equal(t, uint64(12), restarted.ProposalSequence)
 			require.Equal(t, decisions, restarted.DecisionsInView)
-			require.Equal(t, ViewSequence{ViewActive: true, ProposalSeq: 12, DecisionsInView: decisions}, controller.ViewSequences.Load())
+			require.Equal(t, ViewSequence{ViewActive: true, ViewNum: 6, ProposalSeq: 12, DecisionsInView: decisions}, controller.ViewSequences.Load())
 
 			// the same sync result again finds the restarted view running
 			controller.changeView(syncView, syncSeq, syncDecisions, nil)
@@ -548,5 +548,43 @@ func TestSyncHoldsViewTransitionLockUntilTheNewViewIsSaved(t *testing.T) {
 	case <-synced:
 	case <-time.After(time.Second):
 		t.Fatal("sync did not finish")
+	}
+}
+
+// recordingComm records the messages sent to other nodes.
+type recordingComm struct {
+	stubComm
+	sent []*protos.Message
+}
+
+func (c *recordingComm) SendConsensus(_ uint64, m *protos.Message) { c.sent = append(c.sent, m) }
+
+// TestStateTransferResponseCarriesTheProposal makes sure that a node answers a state request with the view and sequence
+// its view published, and the proposal the view carried into that sequence, if any.
+func TestStateTransferResponseCarriesTheProposal(t *testing.T) {
+	carried := newCarriedProposal(11, 1)
+	for _, test := range []struct {
+		description string
+		carried     *types.Proposal
+	}{
+		{description: "with a carried proposal", carried: carried},
+		{description: "without one"},
+	} {
+		t.Run(test.description, func(t *testing.T) {
+			comm := &recordingComm{}
+			controller := &Controller{Comm: comm, ViewSequences: &atomic.Value{}, currViewNumber: 7} // the view changed since
+			controller.ViewSequences.Store(ViewSequence{ViewActive: true, ViewNum: 6, ProposalSeq: 11, Carried: test.carried})
+
+			controller.respondToStateTransferRequest(2)
+			require.Len(t, comm.sent, 1)
+			response := comm.sent[0].GetStateTransferResponse()
+			require.Equal(t, uint64(6), response.GetViewNum())
+			require.Equal(t, uint64(11), response.GetSequence())
+			if test.carried == nil {
+				require.Nil(t, response.GetCarried())
+			} else {
+				require.Equal(t, *test.carried, proposalFromProto(response.GetCarried()))
+			}
+		})
 	}
 }

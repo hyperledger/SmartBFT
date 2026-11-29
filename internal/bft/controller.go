@@ -383,13 +383,18 @@ func (c *Controller) respondToStateTransferRequest(sender uint64) {
 	if vs == nil {
 		c.Logger.Panicf("ViewSequences is nil")
 	}
+	// one snapshot, so that the view, its sequence and its carried proposal match
+	viewSequence := vs.(ViewSequence)
+	response := &protos.StateTransferResponse{
+		ViewNum:  viewSequence.ViewNum,
+		Sequence: viewSequence.ProposalSeq,
+	}
+	// A node that syncs into this view at this sequence has to start it with the proposal the view carried there.
+	if viewSequence.Carried != nil {
+		response.Carried = proposalToProto(*viewSequence.Carried)
+	}
 	msg := &protos.Message{
-		Content: &protos.Message_StateTransferResponse{
-			StateTransferResponse: &protos.StateTransferResponse{
-				ViewNum:  c.getCurrentViewNumber(),
-				Sequence: vs.(ViewSequence).ProposalSeq,
-			},
-		},
+		Content: &protos.Message_StateTransferResponse{StateTransferResponse: response},
 	}
 	c.SendConsensus(sender, msg)
 }
@@ -414,7 +419,7 @@ func (c *Controller) startView(proposalSequence uint64, carried *types.Proposal)
 	view, initPhase, startsWith := c.ProposerBuilder.NewProposer(c.leaderID(), proposalSequence, c.currViewNumber, c.currDecisionsInView, c.quorum, carried)
 
 	if c.currViewNumber < c.minStartView {
-		c.startLeftView(proposalSequence)
+		c.startLeftView()
 		return
 	}
 
@@ -446,10 +451,13 @@ func (c *Controller) startView(proposalSequence uint64, carried *types.Proposal)
 // startLeftView puts in place of the current view one that the controller does not run, since the node left it.
 // The node takes no part in it, not even as its leader, and waits for a later view. Only Start gets here, since
 // changeView doesn't start a left view. The view was still built, since building the first view restores the state
-// of the node from the write ahead log, such as the in flight proposal it reports in its view data.
-func (c *Controller) startLeftView(proposalSequence uint64) {
+// of the node from the write ahead log, such as the in flight proposal it reports in its view data. The view stays
+// published as it was built, inactive.
+func (c *Controller) startLeftView() {
 	leader := c.leaderID()
-	c.ViewSequences.Store(ViewSequence{ViewActive: false, ProposalSeq: proposalSequence, DecisionsInView: c.currDecisionsInView})
+	viewSequence := c.runningViewSequence()
+	viewSequence.ViewActive = false
+	c.ViewSequences.Store(viewSequence)
 
 	c.currViewLock.Lock()
 	c.currView = newLeftView(leader)
