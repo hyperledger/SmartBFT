@@ -77,8 +77,10 @@ func (s *StateCollector) CollectStateResponses() *CollectedState {
 
 	s.Logger.Debugf("Node %d started collecting state responses", s.SelfID)
 
-	// Responses match on view, sequence and carried proposal, so that the faulty nodes can't add or drop a carried
-	// proposal. Honest nodes that disagree on the carried proposal can leave no state, which is safe.
+	// Responses match on view, sequence and carried proposal. As long as the honest nodes at a view and sequence report
+	// the same carried proposal, the faulty nodes can't add or drop it. While a node can still enter a view at a carried
+	// sequence without the carried proposal, honest nodes can disagree on it, which can leave no state, or a state
+	// without the carried proposal.
 	type key struct {
 		view, seq uint64
 		carried   string
@@ -99,10 +101,17 @@ func (s *StateCollector) CollectStateResponses() *CollectedState {
 			}
 			responded[msg.sender] = struct{}{}
 			response := msg.GetStateTransferResponse()
+			if response == nil {
+				s.Logger.Panicf("Node %d collected a message which is not a response", s.SelfID)
+			}
 			state := &CollectedState{View: response.GetViewNum(), Seq: response.GetSequence()}
 			k := key{view: state.View, seq: state.Seq}
 			if carried := response.GetCarried(); carried != nil {
 				proposal := proposalFromProto(carried)
+				if !carriedFor(&proposal, state.Seq) {
+					s.Logger.Warnf("Node %d got a state response from %d with a carried proposal that isn't for sequence %d", s.SelfID, msg.sender, state.Seq)
+					continue
+				}
 				state.Carried = &proposal
 				k.carried = proposal.Digest()
 			}
