@@ -575,6 +575,24 @@ func TestSyncIntoANewViewCarriesItsProposal(t *testing.T) {
 		require.Nil(t, syncCarried, "only a node that enters a view from the state of the others takes its carried proposal")
 	})
 
+	t.Run("past the carried sequence", func(t *testing.T) {
+		// the synchronizer returns a decision at sequence 10, while the node already decided 12
+		controller := newSyncFixture(t, 12, 5, 10, 5).controller
+		controller.Comm.(*stateRespondingComm).carried = proposalToProto(*carried)
+		controller.Verifier = noopVerifier{}
+		controller.currView = &View{Number: 5, abortChan: make(chan struct{})}
+		_, _, _, syncCarried := controller.sync()
+		require.Nil(t, syncCarried, "the carried proposal is for a sequence the node already decided")
+	})
+
+	t.Run("on start past the carried sequence", func(t *testing.T) {
+		controller, _ := newController(t)
+		view, seq, _, syncCarried := controller.syncOnStart(5, 12, 0)
+		require.Equal(t, uint64(6), view)
+		require.Equal(t, uint64(12), seq)
+		require.Nil(t, syncCarried, "the view doesn't start at the carried sequence")
+	})
+
 	t.Run("with a reconfig", func(t *testing.T) {
 		controller, _ := newController(t)
 		controller.Synchronizer.(*stubSynchronizer).response.Reconfig.InReplicatedDecisions = true

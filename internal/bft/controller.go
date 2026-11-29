@@ -960,9 +960,13 @@ func (c *Controller) sync() (viewNum uint64, seq uint64, decisions uint64, carri
 		newViewNum = response.View
 		newDecisionsInView = 0
 		// The other nodes may have carried a proposal into the view at this sequence, and the view must start with it,
-		// unless a reconfig closed the controller, since the view must not act on it with the old configuration.
-		if !syncResponse.Reconfig.InReplicatedDecisions {
+		// unless a reconfig closed the controller, since the view must not act on it with the old configuration. It is
+		// returned only with its sequence, which the node continues at unless it already decided it.
+		if !syncResponse.Reconfig.InReplicatedDecisions && response.Seq == newProposalSequence {
 			carried = response.Carried
+		} else if response.Carried != nil {
+			c.Logger.Infof("Node %d doesn't start view %d with the carried proposal for sequence %d: reconfig %t, next sequence %d",
+				c.ID, response.View, response.Seq, syncResponse.Reconfig.InReplicatedDecisions, newProposalSequence)
 		}
 	} else if latestDecisionMetadata != nil {
 		// It has to be decided on every sync, not only when a new view record is saved,
@@ -1075,11 +1079,14 @@ func (c *Controller) syncOnStart(startViewNumber uint64, startProposalSequence u
 	if syncView > startViewNumber {
 		viewNum = syncView
 		decisions = syncDecsions
-		carried = syncCarried
 	}
 	if syncSeq > startProposalSequence {
 		seq = syncSeq
 		decisions = syncDecsions
+	}
+	// The carried proposal is for the view and sequence sync returned, so the view starts with it only if it is that one.
+	if viewNum == syncView && seq == syncSeq {
+		carried = syncCarried
 	}
 	return viewNum, seq, decisions, carried
 }
