@@ -642,6 +642,9 @@ func TestNewProposerReportsTheCarriedProposalItStartsWith(t *testing.T) {
 
 			view, _, startsWith := maker.NewProposer(1, 5, test.viewNum, 0, 3, test.carried)
 			require.Same(t, test.startsWith, startsWith)
+			published := maker.ViewSequences.Load().(ViewSequence)
+			require.Equal(t, test.viewNum, published.ViewNum)
+			require.Same(t, test.startsWith, published.Carried, "the view publishes it")
 			require.Same(t, test.viewCarried, view.(*View).Carried, "the view gets the carried proposal only if it starts with it")
 		})
 	}
@@ -662,4 +665,41 @@ func TestNewProposerPublishesTheRestoredSequence(t *testing.T) {
 	view, _, _ := maker.NewProposer(1, 11, 0, 2, 3, nil)
 	require.Equal(t, uint64(12), view.(*View).ProposalSequence)
 	require.Equal(t, ViewSequence{ViewActive: true, ProposalSeq: 12, DecisionsInView: 3}, viewSequences.Load())
+}
+
+// TestAViewPublishesItsCarriedProposalUntilItMovesOn makes sure that a view that started with a carried proposal
+// publishes it until it moves to its next sequence, also after it stops, so that a state response pairs the carried
+// proposal only with the view and sequence it was carried into.
+func TestAViewPublishesItsCarriedProposalUntilItMovesOn(t *testing.T) {
+	carried := newCarriedProposal(5, 1)
+	newView := func() *View {
+		view := &View{
+			N:                4,
+			Number:           2,
+			Logger:           zap.NewNop().Sugar(),
+			MetricsView:      api.NewMetricsView(&disabled.Provider{}),
+			ViewSequences:    &atomic.Value{},
+			ProposalSequence: 5,
+			InMsgQSize:       10,
+			carriedAtStart:   carried,
+		}
+		view.ViewSequences.Store(ViewSequence{ViewActive: true, ViewNum: 2, ProposalSeq: 5, Carried: carried})
+		return view
+	}
+
+	t.Run("stops", func(t *testing.T) {
+		view := newView()
+		view.Start()
+		view.Abort()
+		require.Equal(t, ViewSequence{ViewNum: 2, ProposalSeq: 5, Carried: carried}, view.ViewSequences.Load())
+	})
+
+	t.Run("moves to its next sequence", func(t *testing.T) {
+		view := newView()
+		view.prePrepare = make(chan *protos.Message, 1)
+		view.nextPrePrepare = make(chan *protos.Message, 1)
+		view.setupVotes()
+		view.startNextSeq(false)
+		require.Equal(t, ViewSequence{ViewActive: true, ViewNum: 2, ProposalSeq: 6}, view.ViewSequences.Load())
+	})
 }

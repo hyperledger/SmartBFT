@@ -327,8 +327,8 @@ func (m *recordingLeaderMonitor) given() []Role {
 
 // recordingProposerBuilder returns a new view each time, with the given leader, sequence, view number and decisions in
 // view, and records the views it built and the carried proposals it was given, which the views don't get. If
-// viewSequences is set, the views publish to it, and the builder publishes each view's sequence and decisions to it, as
-// ProposalMaker does.
+// viewSequences is set, the views publish to it, and the builder publishes each view's state to it, as ProposalMaker
+// does.
 type recordingProposerBuilder struct {
 	lock          sync.Mutex
 	views         []*View
@@ -351,16 +351,16 @@ func (b *recordingProposerBuilder) NewProposer(leader, seq, viewNum, decisions u
 		MetricsView:      api.NewMetricsView(&disabled.Provider{}),
 		ViewSequences:    &atomic.Value{},
 	}
-	if b.viewSequences != nil {
-		view.ViewSequences = b.viewSequences
-		b.viewSequences.Store(ViewSequence{ViewActive: true, ProposalSeq: seq, DecisionsInView: decisions})
-	}
-	b.views = append(b.views, view)
-
 	// as ProposalMaker does, the view uses a carried proposal only if it is for the sequence the view starts at
 	if carried != nil && !carriedFor(carried, seq) {
 		carried = nil
 	}
+	view.carriedAtStart = carried
+	if b.viewSequences != nil {
+		view.ViewSequences = b.viewSequences
+		view.publishSequence(true)
+	}
+	b.views = append(b.views, view)
 
 	return view, COMMITTED, carried
 }
@@ -449,7 +449,7 @@ func TestControllerDoesNotStartALeftView(t *testing.T) {
 // TestControllerDoesNotRunALeftStartView makes sure that a controller that starts in a view the node left, as after
 // a restart in the middle of a view change, doesn't run that view, and starts the next view when it gets to it.
 func TestControllerDoesNotRunALeftStartView(t *testing.T) {
-	builder := &recordingProposerBuilder{}
+	builder := &recordingProposerBuilder{viewSequences: &atomic.Value{}}
 	leaderMonitor := &recordingLeaderMonitor{}
 	var started sync.WaitGroup
 	started.Add(1)
@@ -464,7 +464,7 @@ func TestControllerDoesNotRunALeftStartView(t *testing.T) {
 		NodesList:       []uint64{0, 1, 2, 3},
 		Logger:          newQuietLogger(),
 		StartedWG:       &started,
-		ViewSequences:   &atomic.Value{},
+		ViewSequences:   builder.viewSequences,
 	}
 
 	// the node restarts in view 0, which it left for view 1
@@ -491,6 +491,29 @@ func TestControllerDoesNotRunALeftStartView(t *testing.T) {
 	controller.changeView(1, 1, 0, nil)
 	require.Equal(t, []uint64{1}, builder.started())
 	controller.AbortView(1, nil)
+}
+
+// TestALeftViewPublishesItsCarriedProposal makes sure that a node that restarts in a view it left still answers state
+// requests with the view as it was built, at the sequence the restore moved it to, with the carried proposal it
+// starts with.
+func TestALeftViewPublishesItsCarriedProposal(t *testing.T) {
+	carried := newCarriedProposal(6, 1)
+	built := ViewSequence{ViewActive: true, ViewNum: 2, ProposalSeq: 6, DecisionsInView: 1, Carried: carried}
+	controller := &Controller{
+		Checkpoint:     &types.Checkpoint{},
+		LeaderMonitor:  abortTestLeaderMonitor{},
+		N:              4,
+		NodesList:      []uint64{0, 1, 2, 3},
+		Logger:         newQuietLogger(),
+		ViewSequences:  &atomic.Value{},
+		currViewNumber: 2,
+	}
+
+	controller.ViewSequences.Store(built)
+
+	controller.startLeftView()
+	built.ViewActive = false
+	require.Equal(t, built, controller.ViewSequences.Load())
 }
 
 func TestLeaveViewsBelow(t *testing.T) {

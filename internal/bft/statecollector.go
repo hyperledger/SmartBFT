@@ -55,13 +55,13 @@ func (s *StateCollector) HandleMessage(sender uint64, m *protos.Message) {
 		s.Logger.Panicf("Node %d handling a message which is not a response", s.SelfID)
 	}
 	msg := &incMsg{sender: sender, Message: m}
-	s.Logger.Debugf("Node %d handling state response: %v", s.SelfID, msg)
+	s.Logger.Debugf("Node %d handling state response from %d", s.SelfID, sender)
 	select {
 	case <-s.stopChan:
 		return
 	case s.incMsgs <- msg:
 	default: // if incMsgs is full do nothing
-		s.Logger.Debugf("Node %d reached default in handling state response: %v", s.SelfID, msg)
+		s.Logger.Debugf("Node %d reached default in handling state response from %d", s.SelfID, sender)
 	}
 }
 
@@ -90,7 +90,7 @@ func (s *StateCollector) CollectStateResponses() *types.ViewAndSeq {
 			s.Logger.Infof("Node %d reached the state collector timeout", s.SelfID)
 			return nil
 		case msg := <-s.incMsgs:
-			s.Logger.Debugf("Node %d collected a response: %v", s.SelfID, msg)
+			s.Logger.Debugf("Node %d collected a response from %d", s.SelfID, msg.sender)
 			s.responses.registerVote(msg.sender, msg.Message)
 			if viewAndSeq := s.collectedEnoughEqualVotes(); viewAndSeq != nil {
 				s.Logger.Infof("Node %d collected a valid state: view - %d and seq - %d", s.SelfID, viewAndSeq.View, viewAndSeq.Seq)
