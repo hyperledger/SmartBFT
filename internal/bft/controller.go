@@ -997,7 +997,7 @@ func (c *Controller) maybePruneInFlight(syncResultViewMD *protos.ViewMetadata) {
 	c.InFlight.clear()
 }
 
-func (c *Controller) fetchState() *types.ViewAndSeq {
+func (c *Controller) fetchState() *CollectedState {
 	msg := &protos.Message{
 		Content: &protos.Message_StateTransferRequest{
 			StateTransferRequest: &protos.StateTransferRequest{},
