@@ -732,10 +732,10 @@ func (c *Controller) run() {
 			c.propose()
 		case <-c.syncChan:
 			c.Logger.Debugf("get msg from syncChan")
-			view, seq, dec := c.sync()
+			view, seq, dec, carried := c.sync()
 			c.MaybePruneRevokedRequests()
 			if view > 0 || seq > 0 {
-				c.changeView(view, seq, dec, nil)
+				c.changeView(view, seq, dec, carried)
 			} else {
 				c.Logger.Debugf("view and seq is zero")
 				vs := c.ViewSequences.Load()
@@ -832,7 +832,9 @@ func (c *Controller) checkIfRotate(blacklist []uint64) bool {
 	return shouldWeRotate
 }
 
-func (c *Controller) sync() (viewNum uint64, seq uint64, decisions uint64) {
+// sync returns the view, sequence, decisions in view and carried proposal to continue with, or zeros if there is
+// nothing new. The carried proposal is set only when the node enters a view from the state of the other nodes.
+func (c *Controller) sync() (viewNum uint64, seq uint64, decisions uint64, carried *types.Proposal) {
 	// Block any concurrent sync attempt.
 	c.grabSyncToken()
 	// At exit, enable sync once more, but ignore
@@ -918,7 +920,7 @@ func (c *Controller) sync() (viewNum uint64, seq uint64, decisions uint64) {
 		if latestDecisionMetadata != nil {
 			c.maybePruneInFlight(latestDecisionMetadata)
 		}
-		return 0, 0, 0
+		return 0, 0, 0, nil
 	}
 
 	saveNewView := response != nil && response.View > newViewNum && response.Seq == latestDecisionSeq+1
@@ -957,6 +959,15 @@ func (c *Controller) sync() (viewNum uint64, seq uint64, decisions uint64) {
 
 		newViewNum = response.View
 		newDecisionsInView = 0
+		// The other nodes may have carried a proposal into the view at this sequence, and the view must start with it,
+		// unless a reconfig closed the controller, since the view must not act on it with the old configuration. It is
+		// returned only with its sequence, which the node continues at unless it already decided it.
+		if !syncResponse.Reconfig.InReplicatedDecisions && response.Seq == newProposalSequence {
+			carried = response.Carried
+		} else if response.Carried != nil {
+			c.Logger.Infof("Node %d doesn't start view %d with the carried proposal for sequence %d: reconfig %t, next sequence %d",
+				c.ID, response.View, response.Seq, syncResponse.Reconfig.InReplicatedDecisions, newProposalSequence)
+		}
 	} else if latestDecisionMetadata != nil {
 		// It has to be decided on every sync, not only when a new view record is saved,
 		// otherwise a stale proposal stays in flight and makes the node's view data
@@ -969,7 +980,7 @@ func (c *Controller) sync() (viewNum uint64, seq uint64, decisions uint64) {
 		c.ViewChanger.InformNewView(newViewNum)
 	}
 
-	return newViewNum, newProposalSequence, newDecisionsInView
+	return newViewNum, newProposalSequence, newDecisionsInView, carried
 }
 
 func (c *Controller) maybePruneInFlight(syncResultViewMD *protos.ViewMetadata) {
@@ -1053,14 +1064,14 @@ func (c *Controller) relinquishLeaderToken() {
 	}
 }
 
-func (c *Controller) syncOnStart(startViewNumber uint64, startProposalSequence uint64, startDecisionsInView uint64) (viewNum uint64, seq uint64, decisions uint64) {
+func (c *Controller) syncOnStart(startViewNumber uint64, startProposalSequence uint64, startDecisionsInView uint64) (viewNum uint64, seq uint64, decisions uint64, carried *types.Proposal) {
 	// sync compares what it finds with the view and the decisions of the controller, so they must be the ones it
 	// starts with. For example, a decision of an earlier view than the start view doesn't count in the start view.
 	// No other goroutine reads them yet: Start calls this before it runs the controller, and the view changer waits
 	// until Start is done, so they are written directly, as Start does.
 	c.currViewNumber = startViewNumber
 	c.currDecisionsInView = startDecisionsInView
-	syncView, syncSeq, syncDecsions := c.sync()
+	syncView, syncSeq, syncDecsions, syncCarried := c.sync()
 	c.MaybePruneRevokedRequests()
 	viewNum = startViewNumber
 	seq = startProposalSequence
@@ -1073,7 +1084,11 @@ func (c *Controller) syncOnStart(startViewNumber uint64, startProposalSequence u
 		seq = syncSeq
 		decisions = syncDecsions
 	}
-	return viewNum, seq, decisions
+	// The carried proposal is for the view and sequence sync returned, so the view starts with it only if it is that one.
+	if viewNum == syncView && seq == syncSeq {
+		carried = syncCarried
+	}
+	return viewNum, seq, decisions, carried
 }
 
 // Start the controller.
@@ -1098,14 +1113,15 @@ func (c *Controller) Start(startViewNumber uint64, startProposalSequence uint64,
 
 	c.verificationSequence.Store(verificationSequence)
 
+	var carried *types.Proposal
 	if syncOnStart {
-		startViewNumber, startProposalSequence, startDecisionsInView = c.syncOnStart(startViewNumber, startProposalSequence, startDecisionsInView)
+		startViewNumber, startProposalSequence, startDecisionsInView, carried = c.syncOnStart(startViewNumber, startProposalSequence, startDecisionsInView)
 		c.Logger.Debugf("After sync starting controller with view %d, sequence %d, and decisions %d", startViewNumber, startProposalSequence, startDecisionsInView)
 	}
 
 	c.currViewNumber = startViewNumber
 	c.currDecisionsInView = startDecisionsInView
-	c.startView(startProposalSequence, nil)
+	c.startView(startProposalSequence, carried)
 
 	go func() {
 		defer c.controllerDone.Done()

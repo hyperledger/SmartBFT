@@ -52,16 +52,7 @@ func TestViewChangedPassesTheCarriedProposal(t *testing.T) {
 	controller, builder := newCarryingController(t)
 	controller.ID = 3
 	controller.viewChange = make(chan viewInfo, 1)
-	done := make(chan struct{})
-	go func() {
-		controller.run()
-		close(done)
-	}()
-	stop := sync.OnceFunc(func() {
-		close(controller.stopChan)
-		<-done
-	})
-	t.Cleanup(stop)
+	stop := startRunLoop(t, controller)
 
 	carried := newCarriedProposal(5, 1)
 	controller.ViewChanged(1, 5, carried)
@@ -81,15 +72,39 @@ func newCarriedProposal(seq uint64, payload byte) *types.Proposal {
 func newCarryingController(t *testing.T) (*Controller, *recordingProposerBuilder) {
 	controller := newDecidingController(t, &View{abortChan: make(chan struct{})})
 	controller.ID = 2
+	builder := withRecordingBuilder(t, controller)
+	controller.ViewSequences.Store(ViewSequence{ViewActive: true, ProposalSeq: 5})
+
+	return controller, builder
+}
+
+// withRecordingBuilder gives the controller a view builder that records what it built and publishes where each view
+// starts, as ProposalMaker does, and the fakes that the views need.
+func withRecordingBuilder(t *testing.T, controller *Controller) *recordingProposerBuilder {
 	controller.Batcher = abortTestBatcher{}
 	controller.LeaderMonitor = abortTestLeaderMonitor{}
 	controller.ViewSequences = &atomic.Value{}
-	controller.ViewSequences.Store(ViewSequence{ViewActive: true, ProposalSeq: 5})
 	builder := &recordingProposerBuilder{viewSequences: controller.ViewSequences}
 	controller.ProposerBuilder = builder
 	t.Cleanup(builder.abortAll)
 
-	return controller, builder
+	return builder
+}
+
+// startRunLoop runs the run loop of the controller, and returns a function that stops it and waits for it.
+func startRunLoop(t *testing.T, controller *Controller) (stop func()) {
+	done := make(chan struct{})
+	go func() {
+		controller.run()
+		close(done)
+	}()
+	stop = sync.OnceFunc(func() {
+		close(controller.stopChan)
+		<-done
+	})
+	t.Cleanup(stop)
+
+	return stop
 }
 
 // TestRestartKeepsTheCarriedProposal makes sure that a view that started with a carried proposal starts with it again
