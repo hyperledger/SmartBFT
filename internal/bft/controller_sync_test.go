@@ -624,7 +624,7 @@ func TestSyncIntoANewViewCarriesItsProposal(t *testing.T) {
 }
 
 // TestASyncWithAReconfigKeepsTheView makes sure that a sync that brings a reconfiguration doesn't move the controller
-// to the view it synced, from the run loop and on start.
+// to the view it collected, from the run loop and on start, where the view starts at the checkpoint.
 func TestASyncWithAReconfigKeepsTheView(t *testing.T) {
 	// The node is in view 5 after sequence 10, and the synchronizer brings a reconfiguration decided at syncSeq in view
 	// 5. The others are in view 6 at the next sequence, which they started with a carried proposal.
@@ -671,11 +671,15 @@ func TestASyncWithAReconfigKeepsTheView(t *testing.T) {
 	})
 
 	t.Run("on start", func(t *testing.T) {
-		controller, _, _ := newController(t, 12) // the sync also brings decisions up to sequence 12
+		// the sync also brings decisions up to sequence 12, the third of view 5
+		controller, _, _ := newController(t, 12)
+		controller.Synchronizer.(*stubSynchronizer).response.Latest.Proposal.Metadata = MarshalOrPanic(&protos.ViewMetadata{
+			LatestSequence: 12, ViewId: 5, DecisionsInView: 2,
+		})
 		view, seq, decisions, carried := controller.syncOnStart(5, 11, 1)
 		require.Equal(t, uint64(5), view)
 		require.Equal(t, uint64(13), seq, "the view starts at the sequence of the checkpoint")
-		require.Equal(t, uint64(1), decisions)
+		require.Equal(t, uint64(3), decisions, "with the decisions of the checkpoint")
 		require.Nil(t, carried)
 	})
 }

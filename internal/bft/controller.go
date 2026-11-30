@@ -1086,12 +1086,6 @@ func (c *Controller) syncOnStart(startViewNumber uint64, startProposalSequence u
 	viewNum = startViewNumber
 	seq = startProposalSequence
 	decisions = startDecisionsInView
-	// a reconfiguration closed the controller, and it restarts in the node's view, not the synced one, at the sequence
-	// of its checkpoint
-	if c.stopped() {
-		seq = max(seq, syncSeq)
-		return
-	}
 	if syncView > startViewNumber {
 		viewNum = syncView
 		decisions = syncDecsions
