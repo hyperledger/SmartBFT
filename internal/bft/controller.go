@@ -195,6 +195,11 @@ func (c *Controller) currentViewLeader() uint64 {
 	return view.GetLeaderID()
 }
 
+// ViewNumber returns the view the controller is in.
+func (c *Controller) ViewNumber() uint64 {
+	return c.getCurrentViewNumber()
+}
+
 func (c *Controller) getCurrentViewNumber() uint64 {
 	c.currViewLock.RLock()
 	defer c.currViewLock.RUnlock()
@@ -734,6 +739,10 @@ func (c *Controller) run() {
 			c.Logger.Debugf("get msg from syncChan")
 			view, seq, dec, carried := c.sync()
 			c.MaybePruneRevokedRequests()
+			// a reconfiguration closed the controller, and it restarts in the node's view, not the synced one
+			if c.stopped() {
+				return
+			}
 			if view > 0 || seq > 0 {
 				c.changeView(view, seq, dec, carried)
 			} else {
@@ -1076,6 +1085,10 @@ func (c *Controller) syncOnStart(startViewNumber uint64, startProposalSequence u
 	viewNum = startViewNumber
 	seq = startProposalSequence
 	decisions = startDecisionsInView
+	// a reconfiguration closed the controller, and it restarts in the node's view, not the synced one
+	if c.stopped() {
+		return
+	}
 	if syncView > startViewNumber {
 		viewNum = syncView
 		decisions = syncDecsions

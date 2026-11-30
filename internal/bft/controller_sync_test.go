@@ -633,6 +633,49 @@ func TestSyncIntoANewViewCarriesItsProposal(t *testing.T) {
 	})
 }
 
+// TestASyncWithAReconfigKeepsTheView makes sure that a sync that brings a reconfiguration doesn't move the controller
+// to the view it synced, from the run loop and on start.
+func TestASyncWithAReconfigKeepsTheView(t *testing.T) {
+	// The node is in view 5 at sequence 11, and the others are in view 6 at sequence 11.
+	newController := func(t *testing.T) (*Controller, *recordingProposerBuilder) {
+		controller := newSyncFixture(t, 10, 5, 10, 5).controller
+		controller.Synchronizer.(*stubSynchronizer).response.Reconfig.InReplicatedDecisions = true
+		controller.Verifier = noopVerifier{}
+		controller.currView = &View{Number: 5, abortChan: make(chan struct{})}
+		controller.stopChan = make(chan struct{})
+		controller.ViewChanger.stopChan = make(chan struct{})
+		return controller, withRecordingBuilder(t, controller)
+	}
+
+	t.Run("the run loop", func(t *testing.T) {
+		controller, builder := newController(t)
+		controller.leaderToken = make(chan struct{}, 1)
+		done := make(chan struct{})
+		go func() {
+			controller.run()
+			close(done)
+		}()
+
+		controller.syncChan <- struct{}{}
+		select {
+		case <-done:
+		case <-time.After(time.Minute):
+			t.Fatal("the run loop did not stop after the sync closed the controller")
+		}
+		require.Empty(t, builder.built(), "the controller started a view after the sync closed it")
+		require.Equal(t, uint64(5), controller.ViewNumber())
+	})
+
+	t.Run("on start", func(t *testing.T) {
+		controller, _ := newController(t)
+		view, seq, decisions, carried := controller.syncOnStart(5, 11, 1)
+		require.Equal(t, uint64(5), view)
+		require.Equal(t, uint64(11), seq)
+		require.Equal(t, uint64(1), decisions)
+		require.Nil(t, carried)
+	})
+}
+
 // recordingComm records the messages sent to other nodes.
 type recordingComm struct {
 	stubComm

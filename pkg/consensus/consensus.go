@@ -158,7 +158,10 @@ func (c *Consensus) Start() error {
 	c.continueCreateComponents()
 
 	c.Logger.Debugf("Application started with view %d, seq %d, and decisions %d", c.Metadata.GetViewId(), c.Metadata.GetLatestSequence(), c.Metadata.GetDecisionsInView())
-	view, seq, dec := c.setViewAndSeq(c.Metadata.GetViewId(), c.Metadata.GetLatestSequence(), c.Metadata.GetDecisionsInView())
+	view, seq, dec, restore := c.setViewAndSeq(c.Metadata.GetViewId(), c.Metadata.GetLatestSequence(), c.Metadata.GetDecisionsInView())
+	if restore {
+		c.restoreViewChange()
+	}
 
 	c.waitForEachOther()
 
@@ -227,6 +230,7 @@ func (c *Consensus) reconfig(reconfig types.Reconfig) {
 
 	// The new controller must not start the views the old one left. Neither of them runs now.
 	minStartView := c.controller.MinStartView()
+	controllerView := c.controller.ViewNumber() // can be later than the checkpoint's view
 
 	c.createComponents()
 	c.controller.LeaveViewsBelow(minStartView)
@@ -261,15 +265,10 @@ func (c *Consensus) reconfig(reconfig types.Reconfig) {
 	}
 	c.Logger.Debugf("Checkpoint with view %d and seq %d", md.GetViewId(), md.GetLatestSequence())
 
-	view, seq, dec := c.setViewAndSeq(md.GetViewId(), md.GetLatestSequence(), md.GetDecisionsInView())
-	if view < minStartView {
-		// The node left the view of its checkpoint, so it restores its view change, as after a restart in the middle
-		// of one: it starts in the view it left last, and the view changer moves on to the next view and sends its
-		// view data again. So neither the controller nor the view changer acts in a view the node left.
-		view = minStartView - 1
-		restoreChan := make(chan struct{}, 1)
-		restoreChan <- struct{}{}
-		c.viewChanger.Restore = restoreChan
+	view, seq, dec, restore := c.setViewAndSeq(md.GetViewId(), md.GetLatestSequence(), md.GetDecisionsInView())
+	view, dec, restore = viewAfterReconfig(view, dec, restore, controllerView, minStartView)
+	if restore {
+		c.restoreViewChange()
 	}
 
 	c.waitForEachOther()
@@ -281,6 +280,33 @@ func (c *Consensus) reconfig(reconfig types.Reconfig) {
 	c.Metrics.MetricsConsensus.CountConsensusReconfig.Add(1)
 
 	c.Logger.Debugf("Reconfig is done")
+}
+
+// restoreViewChange makes the view changer restore its view change once it starts.
+func (c *Consensus) restoreViewChange() {
+	restoreChan := make(chan struct{}, 1)
+	restoreChan <- struct{}{}
+	c.viewChanger.Restore = restoreChan
+}
+
+// viewAfterReconfig returns the view, decisions in view and restore that the components start with after a
+// reconfiguration, given what setViewAndSeq found. The node continues in the old controller's view if it is later, as
+// when a sync brings the reconfiguration or it was carried into that view, since a carried proposal keeps the metadata
+// of the view it was proposed in. setViewAndSeq reads the write ahead log as it was at start, so a view change it
+// restores is then older. If the node left the view, it restores its view change, as after a restart in the middle of
+// one, so that it doesn't act in a view it left. A later view than the one setViewAndSeq found has no decisions yet.
+func viewAfterReconfig(view, decisions uint64, restore bool, controllerView, minStartView uint64) (uint64, uint64, bool) {
+	next := view
+	if controllerView > view {
+		next, restore = controllerView, false
+	}
+	if next < minStartView {
+		next, restore = minStartView-1, true
+	}
+	if next > view {
+		decisions = 0
+	}
+	return next, decisions, restore
 }
 
 func (c *Consensus) initMetricsBlacklistReconfigure(old []uint64) {
@@ -490,7 +516,9 @@ func (c *Consensus) continueCreateComponents() {
 	c.viewChanger.RequestsTimer = c.Pool
 }
 
-func (c *Consensus) setViewAndSeq(view, seq, dec uint64) (newView, newSeq, newDec uint64) {
+// setViewAndSeq returns the view, sequence and decisions in view to start with, given the ones of the last decision and
+// the write ahead log, and whether the view changer restores its view change.
+func (c *Consensus) setViewAndSeq(view, seq, dec uint64) (newView, newSeq, newDec uint64, restore bool) {
 	newView = view
 	newSeq = seq
 	// decisions in view is incremented after delivery,
@@ -513,9 +541,7 @@ func (c *Consensus) setViewAndSeq(view, seq, dec uint64) (newView, newSeq, newDe
 		newView = viewChange.GetNextView()
 		// The node may have sent its view data for the next view, so it must not run this view again.
 		c.controller.LeaveView(newView)
-		restoreChan := make(chan struct{}, 1)
-		restoreChan <- struct{}{}
-		c.viewChanger.Restore = restoreChan
+		restore = true
 	}
 
 	viewSeq, err := c.state.LoadNewViewIfApplicable()
@@ -557,7 +583,7 @@ func (c *Consensus) setViewAndSeq(view, seq, dec uint64) (newView, newSeq, newDe
 		newView = lastProposal.GetViewId()
 		newDec = lastProposal.GetDecisionsInView()
 	}
-	return newView, newSeq, newDec
+	return newView, newSeq, newDec, restore
 }
 
 func (c *Consensus) waitForEachOther() {

@@ -111,7 +111,7 @@ func TestSetViewAndSeqUsesTheTrailingProposalView(t *testing.T) {
 
 			// The application metadata is at sequence 10 with 2 decisions, so
 			// setViewAndSeq starts with 3 decisions and the view from metadata.
-			view, seq, dec := consensus.setViewAndSeq(0, 10, 2)
+			view, seq, dec, _ := consensus.setViewAndSeq(0, 10, 2)
 			require.Equal(t, testCase.expectedView, view)
 			require.Equal(t, uint64(10), seq)
 			require.Equal(t, testCase.expectedDecisions, dec)
@@ -243,7 +243,7 @@ func TestSetViewAndSeqWithACarriedProposal(t *testing.T) {
 				state:  &algorithm.PersistedState{Entries: entries, Logger: logger},
 			}
 
-			view, seq, dec := consensus.setViewAndSeq(test.view, test.seq, test.decisions)
+			view, seq, dec, _ := consensus.setViewAndSeq(test.view, test.seq, test.decisions)
 			require.Equal(t, uint64(6), view)
 			require.Equal(t, test.seq, seq)
 			require.Equal(t, test.expectedDecisions, dec)
@@ -299,9 +299,9 @@ func TestSetViewAndSeqDoesNotStartALeftView(t *testing.T) {
 		},
 	}
 
-	view, seq, dec := consensus.setViewAndSeq(2, 10, 2)
+	view, seq, dec, restore := consensus.setViewAndSeq(2, 10, 2)
 	require.Equal(t, uint64(3), view)
-	require.NotNil(t, consensus.viewChanger.Restore, "the view change is not restored")
+	require.True(t, restore, "the view change is not restored")
 
 	consensus.controller.Start(view, seq+1, dec, 1, false)
 	defer consensus.controller.Stop()
@@ -329,4 +329,57 @@ func TestNewProposerWiresTheView(t *testing.T) {
 	view, _, _ := consensus.proposalMaker().NewProposer(1, 1, 0, 0, 3, carried)
 	require.Same(t, inFlight, view.(*algorithm.View).InFlight)
 	require.Same(t, carried, view.(*algorithm.View).Carried)
+}
+
+func TestViewAfterReconfig(t *testing.T) {
+	for _, test := range []struct {
+		description                                   string
+		view, decisions, controllerView, minStartView uint64
+		restore                                       bool
+		expectedView, expectedDecisions               uint64
+		expectedRestore                               bool
+	}{
+		{
+			description: "in the view of the checkpoint",
+			view:        2, decisions: 3, controllerView: 2, minStartView: 2,
+			expectedView: 2, expectedDecisions: 3,
+		},
+		{
+			description: "a view change restored from the write ahead log",
+			view:        2, decisions: 3, restore: true, controllerView: 2, minStartView: 2,
+			expectedView: 2, expectedDecisions: 3, expectedRestore: true,
+		},
+		{
+			description: "decided in an earlier view than the controller's",
+			view:        1, decisions: 3, controllerView: 2, minStartView: 2,
+			expectedView: 2, expectedDecisions: 0,
+		},
+		{
+			description: "decided in an earlier view than the controller's, after a view change of the log",
+			view:        1, decisions: 3, restore: true, controllerView: 2, minStartView: 2,
+			expectedView: 2, expectedDecisions: 0,
+		},
+		{
+			description: "the node left the view of the checkpoint",
+			view:        2, decisions: 3, controllerView: 2, minStartView: 3,
+			expectedView: 2, expectedDecisions: 3, expectedRestore: true,
+		},
+		{
+			description: "the node left the view of the checkpoint and the next one",
+			view:        1, decisions: 3, controllerView: 1, minStartView: 3,
+			expectedView: 2, expectedDecisions: 0, expectedRestore: true,
+		},
+		{
+			description: "the node left the view of the controller",
+			view:        1, decisions: 3, controllerView: 2, minStartView: 3,
+			expectedView: 2, expectedDecisions: 0, expectedRestore: true,
+		},
+	} {
+		t.Run(test.description, func(t *testing.T) {
+			view, decisions, restore := viewAfterReconfig(test.view, test.decisions, test.restore, test.controllerView, test.minStartView)
+			require.Equal(t, test.expectedView, view)
+			require.Equal(t, test.expectedDecisions, decisions)
+			require.Equal(t, test.expectedRestore, restore)
+		})
+	}
 }
