@@ -593,16 +593,6 @@ func TestSyncIntoANewViewCarriesItsProposal(t *testing.T) {
 		require.Nil(t, syncCarried, "the view doesn't start at the carried sequence")
 	})
 
-	t.Run("with a reconfig", func(t *testing.T) {
-		controller, _ := newController(t)
-		controller.Synchronizer.(*stubSynchronizer).response.Reconfig.InReplicatedDecisions = true
-		controller.stopChan = make(chan struct{})
-		controller.ViewChanger.stopChan = make(chan struct{})
-		view, _, _, syncCarried := controller.sync()
-		require.Equal(t, uint64(6), view)
-		require.Nil(t, syncCarried, "the controller is closed, so no view may act on the carried proposal")
-	})
-
 	t.Run("the run loop", func(t *testing.T) {
 		controller, builder := newController(t)
 		controller.leaderToken = make(chan struct{}, 1)
@@ -636,19 +626,33 @@ func TestSyncIntoANewViewCarriesItsProposal(t *testing.T) {
 // TestASyncWithAReconfigKeepsTheView makes sure that a sync that brings a reconfiguration doesn't move the controller
 // to the view it synced, from the run loop and on start.
 func TestASyncWithAReconfigKeepsTheView(t *testing.T) {
-	// The node is in view 5 at sequence 11, and the others are in view 6 at sequence 11.
-	newController := func(t *testing.T) (*Controller, *recordingProposerBuilder) {
-		controller := newSyncFixture(t, 10, 5, 10, 5).controller
+	// The node is in view 5 after sequence 10, and the synchronizer brings a reconfiguration decided at syncSeq in view
+	// 5. The others are in view 6 at the next sequence, which they started with a carried proposal.
+	newController := func(t *testing.T, syncSeq uint64) (*Controller, *syncState, *recordingProposerBuilder) {
+		fixture := newSyncFixture(t, 10, 5, syncSeq, 5)
+		controller := fixture.controller
 		controller.Synchronizer.(*stubSynchronizer).response.Reconfig.InReplicatedDecisions = true
+		controller.Comm.(*stateRespondingComm).carried = proposalToProto(*newCarriedProposal(syncSeq+1, 1))
 		controller.Verifier = noopVerifier{}
 		controller.currView = &View{Number: 5, abortChan: make(chan struct{})}
 		controller.stopChan = make(chan struct{})
 		controller.ViewChanger.stopChan = make(chan struct{})
-		return controller, withRecordingBuilder(t, controller)
+		return controller, fixture.state, withRecordingBuilder(t, controller)
 	}
 
+	t.Run("sync", func(t *testing.T) {
+		controller, state, _ := newController(t, 10)
+		view, seq, _, carried := controller.sync()
+		require.Equal(t, uint64(5), view)
+		require.Equal(t, uint64(11), seq)
+		require.Nil(t, carried)
+		for _, saved := range state.SavedMessages {
+			require.Nil(t, saved.GetNewView(), "the sync saved a new view record")
+		}
+	})
+
 	t.Run("the run loop", func(t *testing.T) {
-		controller, builder := newController(t)
+		controller, _, builder := newController(t, 10)
 		controller.leaderToken = make(chan struct{}, 1)
 		done := make(chan struct{})
 		go func() {
@@ -667,10 +671,10 @@ func TestASyncWithAReconfigKeepsTheView(t *testing.T) {
 	})
 
 	t.Run("on start", func(t *testing.T) {
-		controller, _ := newController(t)
+		controller, _, _ := newController(t, 12) // the sync also brings decisions up to sequence 12
 		view, seq, decisions, carried := controller.syncOnStart(5, 11, 1)
 		require.Equal(t, uint64(5), view)
-		require.Equal(t, uint64(11), seq)
+		require.Equal(t, uint64(13), seq, "the view starts at the sequence of the checkpoint")
 		require.Equal(t, uint64(1), decisions)
 		require.Nil(t, carried)
 	})

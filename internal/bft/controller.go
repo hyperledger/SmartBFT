@@ -932,7 +932,9 @@ func (c *Controller) sync() (viewNum uint64, seq uint64, decisions uint64, carri
 		return 0, 0, 0, nil
 	}
 
-	saveNewView := response != nil && response.View > newViewNum && response.Seq == latestDecisionSeq+1
+	// A sync that brings a reconfiguration closed the controller, which restarts in the node's view (see run), so the
+	// sync doesn't save a new view.
+	saveNewView := !syncResponse.Reconfig.InReplicatedDecisions && response != nil && response.View > newViewNum && response.Seq == latestDecisionSeq+1
 	if saveNewView {
 		c.Logger.Infof("Node %d collected state with view %d and sequence %d", c.ID, response.View, response.Seq)
 
@@ -968,14 +970,13 @@ func (c *Controller) sync() (viewNum uint64, seq uint64, decisions uint64, carri
 
 		newViewNum = response.View
 		newDecisionsInView = 0
-		// The other nodes may have carried a proposal into the view at this sequence, and the view must start with it,
-		// unless a reconfig closed the controller, since the view must not act on it with the old configuration. It is
-		// returned only with its sequence, which the node continues at unless it already decided it.
-		if !syncResponse.Reconfig.InReplicatedDecisions && response.Seq == newProposalSequence {
+		// The other nodes may have carried a proposal into the view at this sequence, and the view must start with it.
+		// It is returned only with its sequence, which the node continues at unless it already decided it.
+		if response.Seq == newProposalSequence {
 			carried = response.Carried
 		} else if response.Carried != nil {
-			c.Logger.Infof("Node %d doesn't start view %d with the carried proposal for sequence %d: reconfig %t, next sequence %d",
-				c.ID, response.View, response.Seq, syncResponse.Reconfig.InReplicatedDecisions, newProposalSequence)
+			c.Logger.Infof("Node %d doesn't start view %d with the carried proposal for sequence %d, since its next sequence is %d",
+				c.ID, response.View, response.Seq, newProposalSequence)
 		}
 	} else if latestDecisionMetadata != nil {
 		// It has to be decided on every sync, not only when a new view record is saved,
@@ -1085,8 +1086,10 @@ func (c *Controller) syncOnStart(startViewNumber uint64, startProposalSequence u
 	viewNum = startViewNumber
 	seq = startProposalSequence
 	decisions = startDecisionsInView
-	// a reconfiguration closed the controller, and it restarts in the node's view, not the synced one
+	// a reconfiguration closed the controller, and it restarts in the node's view, not the synced one, at the sequence
+	// of its checkpoint
 	if c.stopped() {
+		seq = max(seq, syncSeq)
 		return
 	}
 	if syncView > startViewNumber {
