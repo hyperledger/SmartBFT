@@ -963,7 +963,9 @@ func (c *Controller) sync() (viewNum uint64, seq uint64, decisions uint64, carri
 
 		// A node that starts the view with a carried proposal writes no new view record, since the record doesn't hold
 		// the proposal: the pre-prepare that the view saves for it is the record of the new view. Until then, a restart
-		// is in the earlier view, and a sync brings the node back with the carried proposal.
+		// is in the earlier view, and a sync brings the node back with the carried proposal. If the view never saves
+		// that pre-prepare, as when the proposal fails verification, it runs without a record of it, but it also sends
+		// nothing in it before it saves a record, so a restart in the earlier view costs only a sync.
 		if carried == nil {
 			newViewToSave := &protos.SavedMessage{
 				Content: &protos.SavedMessage_NewView{
@@ -1101,6 +1103,7 @@ func (c *Controller) syncOnStart(startViewNumber uint64, startProposalSequence u
 		decisions = syncDecsions
 	}
 	// The carried proposal is for the view and sequence sync returned, so the view starts with it only if it is that one.
+	// It is, since sync returns at least the sequence after the checkpoint, which is where Start starts.
 	if viewNum == syncView && seq == syncSeq {
 		carried = syncCarried
 	}
