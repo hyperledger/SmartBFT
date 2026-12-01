@@ -500,9 +500,14 @@ func (c *Controller) changeView(newViewNumber uint64, newProposalSequence uint64
 	// The node may have decided the carried proposal since it was asked for, as the decision of a view that was being
 	// aborted, which the controller delivers before it gets here. The view changer checks it too, but the decision can be
 	// delivered after it checked. Then the proposal isn't carried again.
+	// The view changer wrote no new view record, since the view was to save the pre-prepare of the carried proposal as
+	// its record, so the controller writes it, once the current view stopped, and the view starts after the decision.
+	var saveNewView bool
 	if seq, ok := carriedSequence(carried); ok && seq <= c.latestSeq() {
 		c.Logger.Debugf("Got view change to %d with a carried proposal for sequence %d, which is already decided", newViewNumber, seq)
 		carried = nil
+		saveNewView = true
+		newProposalSequence = max(newProposalSequence, c.latestSeq()+1)
 	}
 
 	// A view that started with a carried proposal keeps it when it is restarted at that sequence, for example after a
@@ -540,6 +545,17 @@ func (c *Controller) changeView(newViewNumber uint64, newProposalSequence uint64
 
 	if !c.abortView(latestView, nil) {
 		return
+	}
+
+	if saveNewView {
+		newViewToSave := &protos.SavedMessage{
+			Content: &protos.SavedMessage_NewView{
+				NewView: &protos.ViewMetadata{ViewId: newViewNumber, LatestSequence: newProposalSequence - 1},
+			},
+		}
+		if err := c.State.Save(newViewToSave, false); err != nil {
+			c.Logger.Panicf("Failed to save message to state, error: %v", err)
+		}
 	}
 
 	c.setCurrentViewNumber(newViewNumber)
@@ -678,11 +694,11 @@ func (c *Controller) AbortViewAndHold(view uint64, carried *types.Proposal, canc
 
 	if seq, ok := carriedSequence(carried); ok && c.refusesCarried(view, seq, carried) {
 		c.Logger.Warnf("Not aborting view %d for a carried proposal at sequence %d, since the view started there with another one, or with none", view, seq)
-		c.viewTransitionLock.Unlock()
 		// the view keeps running, so its leader goes on proposing
 		if iAm, _ := c.iAmTheLeader(); iAm {
 			c.Batcher.Reset()
 		}
+		c.viewTransitionLock.Unlock()
 
 		return false
 	}

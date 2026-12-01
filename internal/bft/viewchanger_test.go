@@ -2234,38 +2234,48 @@ func testCarryInFlight(t *testing.T, decidedOnAbort string) {
 	require.NotContains(t, state.TruncateTo, true)
 }
 
-// TestAlreadyDecidedInFlightIsNotCarried makes sure that a node that already decided the in flight proposal doesn't
-// carry it into the new view: it writes the new view record and starts the new view at the next sequence.
+// TestAlreadyDecidedInFlightIsNotCarried makes sure that a node that already decided the in flight proposal, or later
+// ones too, doesn't carry it into the new view: it writes the new view record and starts the new view after its last
+// decision.
 func TestAlreadyDecidedInFlightIsNotCarried(t *testing.T) {
-	verifier := &mocks.VerifierMock{}
-	verifier.On("VerifySignature", mock.Anything).Return(nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+	for _, lastDecision := range []uint64{2, 3} { // the in flight proposal is at sequence 2
+		t.Run(fmt.Sprintf("last decision at %d", lastDecision), func(t *testing.T) {
+			verifier := &mocks.VerifierMock{}
+			verifier.On("VerifySignature", mock.Anything).Return(nil)
+			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
 
-	vc, app, _ := newViewChangerWithInFlight(t, verifier) // its last decision is the in flight proposal
-	controller, viewChangedChan := newRecordingViewController(nil)
-	vc.Controller = controller
-	state := &bft.StateRecorder{}
-	vc.State = state
+			vc, app, _ := newViewChangerWithInFlight(t, verifier) // its last decision is the in flight proposal
+			if lastDecision > 2 {
+				vc.Checkpoint.Set(types.Proposal{
+					Metadata: bft.MarshalOrPanic(&protos.ViewMetadata{LatestSequence: lastDecision, ViewId: 0}),
+				}, lastDecisionSignatures)
+			}
+			controller, viewChangedChan := newRecordingViewController(nil)
+			vc.Controller = controller
+			state := &bft.StateRecorder{}
+			vc.State = state
 
-	restoreViewChange(t, vc, 1)
-	defer vc.Stop()
+			restoreViewChange(t, vc, 1)
+			defer vc.Stop()
 
-	raw := bft.MarshalOrPanic(preparedInFlightViewData())
-	vc.HandleMessage(1, &protos.Message{
-		Content: &protos.Message_NewView{
-			NewView: &protos.NewView{
-				SignedViewData: []*protos.SignedViewData{
-					{RawViewData: raw, Signer: 0},
-					{RawViewData: raw, Signer: 1},
-					{RawViewData: raw, Signer: 2},
+			raw := bft.MarshalOrPanic(preparedInFlightViewData())
+			vc.HandleMessage(1, &protos.Message{
+				Content: &protos.Message_NewView{
+					NewView: &protos.NewView{
+						SignedViewData: []*protos.SignedViewData{
+							{RawViewData: raw, Signer: 0},
+							{RawViewData: raw, Signer: 1},
+							{RawViewData: raw, Signer: 2},
+						},
+					},
 				},
-			},
-		},
-	})
+			})
 
-	require.Equal(t, viewChanged{view: 1, seq: 3}, waitForViewChanged(t, viewChangedChan))
-	app.AssertNotCalled(t, "Deliver", mock.Anything, mock.Anything)
-	require.NotNil(t, state.SavedMessages[len(state.SavedMessages)-1].GetNewView(), "the node writes the new view record")
+			require.Equal(t, viewChanged{view: 1, seq: lastDecision + 1}, waitForViewChanged(t, viewChangedChan))
+			app.AssertNotCalled(t, "Deliver", mock.Anything, mock.Anything)
+			require.NotNil(t, state.SavedMessages[len(state.SavedMessages)-1].GetNewView(), "the node writes the new view record")
+		})
+	}
 }
 
 func waitForViewChanged(t *testing.T, viewChangedChan <-chan viewChanged) viewChanged {

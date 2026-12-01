@@ -1236,7 +1236,8 @@ func (v *ViewChanger) processNewViewMsg(msg *protos.NewView) {
 	// from writing until ReleaseViewWrite below. If the controller has already moved
 	// to a newer view, this new view message is stale. If the controller would refuse
 	// the carried proposal, since a sync started the view at that sequence without it,
-	// the view keeps running.
+	// the view keeps running, and the view change ends when the view changer handles
+	// the view that sync informed it of.
 	if !v.Controller.AbortViewAndHold(v.currView, carried, v.stopChan) {
 		v.Logger.Infof("Node %d doesn't change to view %d, since the controller is in a later view, or refuses the carried proposal", v.SelfID, v.currView)
 		return
@@ -1330,6 +1331,11 @@ func (v *ViewChanger) inFlightToCarry(proposal *protos.Proposal) (carried *types
 				return nil, false
 			}
 			return nil, true // I already decided on the in flight proposal
+		}
+		if lastDecisionMD.GetLatestSequence() > proposalMD.GetLatestSequence() {
+			// for example, a sync delivered it and later ones, while the node waited for its view to stop
+			v.Logger.Debugf("Node %d already decided past sequence %d, so it doesn't carry the in flight proposal", v.SelfID, proposalMD.GetLatestSequence())
+			return nil, true
 		}
 		if lastDecisionMD.GetLatestSequence() != proposalMD.GetLatestSequence()-1 {
 			v.Logger.Panicf("Node %d got an in flight proposal with sequence %d while its last decision was on sequence %d", v.SelfID, proposalMD.GetLatestSequence(), lastDecisionMD.GetLatestSequence())

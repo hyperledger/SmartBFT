@@ -16,6 +16,7 @@ import (
 	"github.com/hyperledger/SmartBFT/pkg/types"
 	protos "github.com/hyperledger/SmartBFT/smartbftprotos"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 // TestStartViewWithACarriedProposal makes sure that a view that starts with a carried proposal is built with it, and
@@ -170,14 +171,20 @@ func TestViewIsNotAbortedForARefusedCarriedProposal(t *testing.T) {
 }
 
 // TestDecidedCarriedProposalIsNotCarriedAgain makes sure that the controller doesn't carry a proposal that it decided
-// since the view changer asked for it, as the decision of the view the view changer stopped.
+// since the view changer asked for it, as the decision of the view the view changer stopped. It starts the view after
+// that decision, and writes the new view record, which the view changer didn't write for a carried proposal.
 func TestDecidedCarriedProposalIsNotCarriedAgain(t *testing.T) {
 	controller, builder := newCarryingController(t)
+	state := &StateRecorder{}
+	controller.State = state
 	carried := newCarriedProposal(5, 1)
 	controller.Checkpoint.Set(*carried, nil)
 
 	controller.changeView(1, 5, 0, carried)
 	require.Equal(t, []*types.Proposal{nil}, builder.carriedProposals())
+	require.Equal(t, uint64(6), builder.views[0].ProposalSequence)
+	require.Len(t, state.SavedMessages, 1)
+	require.True(t, proto.Equal(&protos.ViewMetadata{ViewId: 1, LatestSequence: 5}, state.SavedMessages[0].GetNewView()))
 }
 
 // openingBatcher is a batcher that is closed and opened again.
