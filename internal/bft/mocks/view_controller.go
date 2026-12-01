@@ -92,16 +92,16 @@ func (_c *ViewController_AbortView_Call) RunAndReturn(run func(view uint64, canc
 }
 
 // AbortViewAndHold provides a mock function for the type ViewController
-func (_mock *ViewController) AbortViewAndHold(view uint64, cancel <-chan struct{}) bool {
-	ret := _mock.Called(view, cancel)
+func (_mock *ViewController) AbortViewAndHold(view uint64, carried *types.Proposal, cancel <-chan struct{}) bool {
+	ret := _mock.Called(view, carried, cancel)
 
 	if len(ret) == 0 {
 		panic("no return value specified for AbortViewAndHold")
 	}
 
 	var r0 bool
-	if returnFunc, ok := ret.Get(0).(func(uint64, <-chan struct{}) bool); ok {
-		r0 = returnFunc(view, cancel)
+	if returnFunc, ok := ret.Get(0).(func(uint64, *types.Proposal, <-chan struct{}) bool); ok {
+		r0 = returnFunc(view, carried, cancel)
 	} else {
 		r0 = ret.Get(0).(bool)
 	}
@@ -115,24 +115,30 @@ type ViewController_AbortViewAndHold_Call struct {
 
 // AbortViewAndHold is a helper method to define mock.On call
 //   - view uint64
+//   - carried *types.Proposal
 //   - cancel <-chan struct{}
-func (_e *ViewController_Expecter) AbortViewAndHold(view any, cancel any) *ViewController_AbortViewAndHold_Call {
-	return &ViewController_AbortViewAndHold_Call{Call: _e.mock.On("AbortViewAndHold", view, cancel)}
+func (_e *ViewController_Expecter) AbortViewAndHold(view any, carried any, cancel any) *ViewController_AbortViewAndHold_Call {
+	return &ViewController_AbortViewAndHold_Call{Call: _e.mock.On("AbortViewAndHold", view, carried, cancel)}
 }
 
-func (_c *ViewController_AbortViewAndHold_Call) Run(run func(view uint64, cancel <-chan struct{})) *ViewController_AbortViewAndHold_Call {
+func (_c *ViewController_AbortViewAndHold_Call) Run(run func(view uint64, carried *types.Proposal, cancel <-chan struct{})) *ViewController_AbortViewAndHold_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 uint64
 		if args[0] != nil {
 			arg0 = args[0].(uint64)
 		}
-		var arg1 <-chan struct{}
+		var arg1 *types.Proposal
 		if args[1] != nil {
-			arg1 = args[1].(<-chan struct{})
+			arg1 = args[1].(*types.Proposal)
+		}
+		var arg2 <-chan struct{}
+		if args[2] != nil {
+			arg2 = args[2].(<-chan struct{})
 		}
 		run(
 			arg0,
 			arg1,
+			arg2,
 		)
 	})
 	return _c
@@ -143,7 +149,7 @@ func (_c *ViewController_AbortViewAndHold_Call) Return(b bool) *ViewController_A
 	return _c
 }
 
-func (_c *ViewController_AbortViewAndHold_Call) RunAndReturn(run func(view uint64, cancel <-chan struct{}) bool) *ViewController_AbortViewAndHold_Call {
+func (_c *ViewController_AbortViewAndHold_Call) RunAndReturn(run func(view uint64, carried *types.Proposal, cancel <-chan struct{}) bool) *ViewController_AbortViewAndHold_Call {
 	_c.Call.Return(run)
 	return _c
 }

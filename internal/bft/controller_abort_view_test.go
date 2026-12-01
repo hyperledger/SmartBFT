@@ -266,7 +266,7 @@ func TestAbortViewAndHoldBlocksViewChangesUntilReleased(t *testing.T) {
 
 	held := make(chan bool, 1)
 	go func() {
-		held <- controller.AbortViewAndHold(1, nil)
+		held <- controller.AbortViewAndHold(1, nil, nil)
 	}()
 
 	select {
@@ -424,7 +424,7 @@ func TestControllerDoesNotStartALeftView(t *testing.T) {
 
 	// the view changer aborts view 0 and leaves it, before it sends its view data for view 1
 	endView()
-	require.True(t, controller.AbortViewAndHold(0, nil))
+	require.True(t, controller.AbortViewAndHold(0, nil, nil))
 	controller.LeaveView(0)
 	controller.ReleaseViewWrite()
 
@@ -482,7 +482,7 @@ func TestControllerDoesNotRunALeftStartView(t *testing.T) {
 	require.Equal(t, []Role{Follower}, leaderMonitor.given())
 
 	// the view changer restores the view change, which aborts and leaves the view that doesn't run
-	require.True(t, controller.AbortViewAndHold(0, nil))
+	require.True(t, controller.AbortViewAndHold(0, nil, nil))
 	controller.LeaveView(0)
 	controller.ReleaseViewWrite()
 	require.Empty(t, builder.started())

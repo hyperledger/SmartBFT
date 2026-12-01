@@ -1882,7 +1882,9 @@ func TestMigrateToBlacklistAndBackAgain(t *testing.T) { //nolint:tparallel // su
 	})
 }
 
-func TestNodeInFlightFails(t *testing.T) {
+// TestNodeInFlightIsCarriedIntoTheNextView makes sure that a proposal that may have been decided in a view is carried
+// into the next view with its bytes unchanged and decided there, also by a node that gets no commits in the first view.
+func TestNodeInFlightIsCarriedIntoTheNextView(t *testing.T) {
 	t.Parallel()
 	network := NewNetwork()
 	defer network.Shutdown()
@@ -1892,17 +1894,11 @@ func TestNodeInFlightFails(t *testing.T) {
 	numberOfNodes := 4
 	nodes := make([]*App, 0)
 
-	var failedViewChange sync.WaitGroup
-	failedViewChange.Add(1)
-
-	var timeoutExpiredWG sync.WaitGroup
-	timeoutExpiredWG.Add(1)
-
 	var collectPreparesWG sync.WaitGroup
 	collectPreparesWG.Add(4)
 
-	var inFlightCommit sync.WaitGroup
-	inFlightCommit.Add(2)
+	var carried sync.WaitGroup
+	carried.Add(3)
 
 	var blockCommits atomic.Uint32
 	var blockCommitsForLastNode atomic.Uint32
@@ -1910,30 +1906,22 @@ func TestNodeInFlightFails(t *testing.T) {
 	for i := 1; i <= numberOfNodes; i++ {
 		n := newNode(uint64(i), network, t.Name(), testDir, false, 0)
 		n.Consensus.Config.SyncOnStart = false                       // Prevent last node from syncing without a reason
-		n.Consensus.Config.ViewChangeTimeout = time.Second * 10      // Make view change faster to speedup the test
-		n.Consensus.Config.LeaderHeartbeatTimeout = time.Second * 20 // Force view change sooner to speedup test
-		n.Consensus.Config.RequestForwardTimeout = time.Second * 25  // Prevent first node to forward after view change
+		n.Consensus.Config.LeaderHeartbeatTimeout = time.Second * 5  // The view changes soon after the leader goes away
+		n.Consensus.Config.RequestForwardTimeout = time.Second * 25  // The view changes only once the leader goes away
 		n.Consensus.Config.RequestComplainTimeout = time.Second * 30 // Must be bigger than the forward timeout
 		nodes = append(nodes, n)
 
 		baseLogger := n.logger.Desugar()
 
 		id := n.ID
+		var carriedOnce sync.Once
 		n.Consensus.Logger = baseLogger.WithOptions(zap.Hooks(func(entry zapcore.Entry) error {
 			if strings.Contains(entry.Message, "collected 2 prepares") && blockCommits.Load() == 1 {
 				collectPreparesWG.Done()
 			}
 
-			if strings.Contains(entry.Message, "In-flight view 0 with latest sequence 1 has committed a decision") && (id == 2 || id == 3) {
-				inFlightCommit.Done()
-			}
-
-			if strings.Contains(entry.Message, "Timeout expired waiting on In-flight 0 with latest sequence view to commit 1") && id == 4 {
-				timeoutExpiredWG.Done()
-			}
-
-			if strings.Contains(entry.Message, "Node 4 was unable to commit the in flight proposal, not changing the view") && id == 4 {
-				failedViewChange.Done()
+			if strings.Contains(entry.Message, "starts view 1 at sequence 1 with a carried proposal") && id != 1 {
+				carriedOnce.Do(carried.Done)
 			}
 
 			return nil
@@ -1990,13 +1978,13 @@ func TestNodeInFlightFails(t *testing.T) {
 	// Disconnect leader to force view change
 	nodes[0].Disconnect()
 
-	// Wait for view change and ensure in-flight view has committed the previous decision
-	inFlightCommit.Wait()
+	// Wait for the view change, in which the nodes but the old leader carry the in flight proposal into view 1
+	carried.Wait()
 
 	// Re-connect the leader
 	nodes[0].Connect()
 
-	// Ensure that only nodes 1 to 3 have committed in-flight
+	// Ensure that only nodes 1 to 3 have decided the in flight proposal
 	d1 := <-nodes[0].Delivered
 	d2 := <-nodes[1].Delivered
 	d3 := <-nodes[2].Delivered
@@ -2010,19 +1998,18 @@ func TestNodeInFlightFails(t *testing.T) {
 	require.Equal(t, d1, d2)
 	require.Equal(t, d2, d3)
 
-	// Wait for in-flight view of view changer to time out
-	timeoutExpiredWG.Wait()
-	// Re-enable commits to flow to the last node
+	// Re-enable commits to flow to the last node, which then delivers the same proposal
 	blockCommitsForLastNode.Store(0)
-	// Ensure the last node failed changing the view
-	failedViewChange.Wait()
-	// However, it eventually syncs successfully and delivers the proposal
 	select {
 	case d4 := <-nodes[3].Delivered:
 		require.Equal(t, d3, d4)
 	case <-time.After(time.Second * 30):
 		t.Fatalf("Didn't commit decision in a timely manner")
 	}
+
+	// The nodes then decide the next proposal in view 1, also the old leader, which synced past the carried decision
+	nodes[1].Submit(Request{ID: "second request", ClientID: "alice"})
+	sameDecision(t, nodes)
 }
 
 func TestBlacklistAndRedemption(t *testing.T) {

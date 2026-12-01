@@ -145,6 +145,51 @@ func TestCarriedProposalDoesNotReplaceWhatTheViewStartedWith(t *testing.T) {
 	require.Equal(t, []*types.Proposal{nil, carried}, builder.carriedProposals())
 }
 
+// TestViewIsNotAbortedForARefusedCarriedProposal makes sure that the view changer can't abort a running view for a
+// carried proposal that the controller would refuse, as when a sync started the view at that sequence without it: the
+// view keeps running, instead of the node having no running view.
+func TestViewIsNotAbortedForARefusedCarriedProposal(t *testing.T) {
+	controller, builder := newCarryingController(t) // node 2, the leader of view 1
+	batcher := &openingBatcher{}
+	controller.Batcher = batcher
+	carried := newCarriedProposal(5, 1)
+
+	controller.changeView(1, 5, 0, nil) // a sync started the view without the carried proposal
+	require.False(t, controller.AbortViewAndHold(1, carried, nil), "the view was aborted for a carried proposal the controller refuses")
+	require.False(t, builder.views[0].Stopped(), "the view stopped")
+	require.False(t, batcher.Closed(), "the leader of the running view can't propose")
+
+	// with the proposal the view started with, or none, the view is aborted as before
+	require.True(t, controller.AbortViewAndHold(1, nil, nil))
+	require.True(t, builder.views[0].Stopped())
+	controller.ReleaseViewWrite()
+
+	controller.changeView(2, 5, 0, carried)
+	require.True(t, controller.AbortViewAndHold(2, carried, nil))
+	controller.ReleaseViewWrite()
+}
+
+// TestDecidedCarriedProposalIsNotCarriedAgain makes sure that the controller doesn't carry a proposal that it decided
+// since the view changer asked for it, as the decision of the view the view changer stopped.
+func TestDecidedCarriedProposalIsNotCarriedAgain(t *testing.T) {
+	controller, builder := newCarryingController(t)
+	carried := newCarriedProposal(5, 1)
+	controller.Checkpoint.Set(*carried, nil)
+
+	controller.changeView(1, 5, 0, carried)
+	require.Equal(t, []*types.Proposal{nil}, builder.carriedProposals())
+}
+
+// openingBatcher is a batcher that is closed and opened again.
+type openingBatcher struct {
+	abortTestBatcher
+	closed atomic.Bool
+}
+
+func (b *openingBatcher) Close()       { b.closed.Store(true) }
+func (b *openingBatcher) Reset()       { b.closed.Store(false) }
+func (b *openingBatcher) Closed() bool { return b.closed.Load() }
+
 // TestCarriedProposalForALaterSequence makes sure that a carried proposal for a later sequence than the running view
 // restarts the view with it, and that the view doesn't keep the carried proposal of the earlier sequence.
 func TestCarriedProposalForALaterSequence(t *testing.T) {

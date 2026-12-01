@@ -366,7 +366,6 @@ func (c *Controller) ProcessMessages(sender uint64, m *protos.Message) {
 		view := c.currView
 		c.currViewLock.RUnlock()
 		view.HandleMessage(sender, m)
-		c.ViewChanger.HandleViewMessage(sender, m)
 		if sender == c.leaderID() {
 			c.LeaderMonitor.InjectArtificialHeartbeat(sender, c.convertViewMessageToHeartbeat(m))
 		}
@@ -429,6 +428,9 @@ func (c *Controller) startView(proposalSequence uint64, carried *types.Proposal)
 	}
 
 	c.startSeq, c.carried = c.runningViewSequence().ProposalSeq, startsWith
+	if startsWith != nil {
+		c.Logger.Infof("Node %d starts view %d at sequence %d with a carried proposal", c.ID, c.currViewNumber, c.startSeq)
+	}
 
 	c.currViewLock.Lock()
 	c.currView = view
@@ -495,14 +497,21 @@ func (c *Controller) changeView(newViewNumber uint64, newProposalSequence uint64
 		return
 	}
 
+	// The node may have decided the carried proposal since it was asked for, as the decision of a view that was being
+	// aborted, which the controller delivers before it gets here. The view changer checks it too, but the decision can be
+	// delivered after it checked. Then the proposal isn't carried again.
+	if seq, ok := carriedSequence(carried); ok && seq <= c.latestSeq() {
+		c.Logger.Debugf("Got view change to %d with a carried proposal for sequence %d, which is already decided", newViewNumber, seq)
+		carried = nil
+	}
+
 	// A view that started with a carried proposal keeps it when it is restarted at that sequence, for example after a
 	// sync that found nothing newer, so that its leader doesn't propose another proposal there.
 	var runningCarried *types.Proposal
 	if newViewNumber == latestView {
 		runningCarried = c.carriedAt(newProposalSequence)
 	}
-	// The view keeps what it started with at a sequence: it may have voted for another proposal there, or proposed one.
-	if carried != nil && newViewNumber == latestView && newProposalSequence == c.startSeq && !sameCarried(carried, runningCarried) {
+	if c.refusesCarried(newViewNumber, newProposalSequence, carried) {
 		c.Logger.Warnf("Got view change to %d at sequence %d with a carried proposal, but the view started there with another one, or with none", newViewNumber, newProposalSequence)
 		return
 	}
@@ -550,6 +559,13 @@ func (c *Controller) carriedAt(seq uint64) *types.Proposal {
 		return nil
 	}
 	return c.carried
+}
+
+// refusesCarried returns whether the controller refuses to start the given view at the given sequence with the given
+// carried proposal: the view keeps what it started with at a sequence, since it may have voted for another proposal
+// there, or proposed one. The caller must hold viewTransitionLock.
+func (c *Controller) refusesCarried(view, seq uint64, carried *types.Proposal) bool {
+	return carried != nil && view == c.getCurrentViewNumber() && seq == c.startSeq && !sameCarried(carried, c.carriedAt(seq))
 }
 
 // sameCarried returns whether the two carried proposals, which can be nil, are the same.
@@ -627,7 +643,7 @@ func (c *Controller) Sync() {
 // The view changer passes its stop channel, so that stopping the view changer
 // does not hang on a view that waits for a lock held by a reconfiguration.
 func (c *Controller) AbortView(view uint64, cancel <-chan struct{}) {
-	if !c.AbortViewAndHold(view, cancel) {
+	if !c.AbortViewAndHold(view, nil, cancel) {
 		return
 	}
 
@@ -642,7 +658,12 @@ func (c *Controller) AbortView(view uint64, cancel <-chan struct{}) {
 //
 // The caller must call ReleaseViewWrite after writing the record that had to
 // follow the abort.
-func (c *Controller) AbortViewAndHold(view uint64, cancel <-chan struct{}) bool {
+//
+// If carried isn't nil, the caller will ask for the view with it. If the
+// controller would refuse it, since the view already runs at that sequence
+// without it or with another one (see changeView), the running view is not
+// aborted, and it returns false.
+func (c *Controller) AbortViewAndHold(view uint64, carried *types.Proposal, cancel <-chan struct{}) bool {
 	c.Logger.Debugf("AbortViewAndHold, the current view num is %d", c.getCurrentViewNumber())
 
 	c.Batcher.Close()
@@ -651,6 +672,17 @@ func (c *Controller) AbortViewAndHold(view uint64, cancel <-chan struct{}) bool 
 
 	if c.stopped() {
 		c.viewTransitionLock.Unlock()
+
+		return false
+	}
+
+	if seq, ok := carriedSequence(carried); ok && c.refusesCarried(view, seq, carried) {
+		c.Logger.Warnf("Not aborting view %d for a carried proposal at sequence %d, since the view started there with another one, or with none", view, seq)
+		c.viewTransitionLock.Unlock()
+		// the view keeps running, so its leader goes on proposing
+		if iAm, _ := c.iAmTheLeader(); iAm {
+			c.Batcher.Reset()
+		}
 
 		return false
 	}

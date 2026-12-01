@@ -414,8 +414,21 @@ func (pm *ProposalMaker) NewProposer(leader, proposalSequence, viewNum, decision
 
 // carriedFor returns whether the carried proposal is for the given sequence.
 func carriedFor(carried *types.Proposal, seq uint64) bool {
+	carriedSeq, ok := carriedSequence(carried)
+	return ok && carriedSeq == seq
+}
+
+// carriedSequence returns the sequence that the carried proposal is for, or false if there is none or its metadata
+// can't be read.
+func carriedSequence(carried *types.Proposal) (uint64, bool) {
+	if carried == nil {
+		return 0, false
+	}
 	md := &protos.ViewMetadata{}
-	return proto.Unmarshal(carried.Metadata, md) == nil && md.GetLatestSequence() == seq
+	if proto.Unmarshal(carried.Metadata, md) != nil {
+		return 0, false
+	}
+	return md.GetLatestSequence(), true
 }
 
 // carriedInto returns the proposal that the view, just restored from the write ahead log, is in the middle of, if it
