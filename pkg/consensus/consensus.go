@@ -460,8 +460,6 @@ func (c *Consensus) createComponents() {
 		ViewChangeTimeout: c.Config.ViewChangeTimeout,
 		InMsqQSize:        int(c.Config.IncomingMessageBufferSize),
 		MetricsViewChange: c.Metrics.MetricsViewChange,
-		MetricsBlacklist:  c.Metrics.MetricsBlacklist,
-		MetricsView:       c.Metrics.MetricsView,
 	}
 
 	c.collector = &algorithm.StateCollector{
