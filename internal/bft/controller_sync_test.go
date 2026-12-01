@@ -492,6 +492,25 @@ func TestSyncAbortsViewBeforeSavingNewView(t *testing.T) {
 	require.Equal(t, []bool{false}, fixture.state.TruncateTo)
 }
 
+// TestSyncDoesNotMoveToALeftView makes sure that a sync that collects the state of a view the node left, since it sent
+// its view data for a later one, neither stops the current view nor saves a record of the left view.
+func TestSyncDoesNotMoveToALeftView(t *testing.T) {
+	// the node is in view 5 after sequence 10, and the others are in view 6 at sequence 11
+	fixture := newSyncFixture(t, 10, 5, 10, 5)
+	running := &View{Number: 5, abortChan: make(chan struct{})}
+	fixture.controller.currView = running
+	fixture.controller.LeaveViewsBelow(7) // the node left views 5 and 6, and sent its view data for view 7
+
+	view, seq, _, carried := fixture.controller.sync()
+	require.Equal(t, uint64(5), view, "the sync moved the node to a view it left")
+	require.Equal(t, uint64(11), seq)
+	require.Nil(t, carried)
+	require.False(t, running.Stopped(), "the sync stopped the current view")
+	for _, saved := range fixture.state.SavedMessages {
+		require.Nil(t, saved.GetNewView(), "the sync saved a record of a view the node left")
+	}
+}
+
 // TestSyncHoldsViewTransitionLockUntilTheNewViewIsSaved covers the read side
 // of the record ordering: while sync() is between the abort and the new view
 // record, changeView must not start another view.

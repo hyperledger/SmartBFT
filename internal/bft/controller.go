@@ -984,13 +984,22 @@ func (c *Controller) sync() (viewNum uint64, seq uint64, decisions uint64, carri
 	// sync doesn't save a new view.
 	saveNewView := !syncResponse.Reconfig.InReplicatedDecisions && response != nil && response.View > newViewNum && response.Seq == latestDecisionSeq+1
 	if saveNewView {
+		c.viewTransitionLock.Lock()
+		// Like changeView, sync doesn't move to a view the node left (see minStartView), whose record would also hide
+		// the view change record from a restart.
+		if response.View < c.minStartView {
+			c.viewTransitionLock.Unlock()
+			c.Logger.Infof("Node %d collected state with view %d, which it left, so it doesn't move to it", c.ID, response.View)
+			saveNewView = false
+		}
+	}
+	if saveNewView {
 		c.Logger.Infof("Node %d collected state with view %d and sequence %d", c.ID, response.View, response.Seq)
 
 		// The record of the new view replaces the state of the current view, so the
 		// view has to be stopped first, and no other view may start until the record
-		// is written. Otherwise a view could append a commit after that record and
-		// leave a sequence that recovery rejects.
-		c.viewTransitionLock.Lock()
+		// is written (viewTransitionLock is held). Otherwise a view could append a
+		// commit after that record and leave a sequence that recovery rejects.
 		c.abortCurrentView()
 
 		// The fate of the in-flight proposal has to be decided before the record of the
