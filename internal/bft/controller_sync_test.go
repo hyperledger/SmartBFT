@@ -623,6 +623,47 @@ func TestSyncIntoANewViewCarriesItsProposal(t *testing.T) {
 	})
 }
 
+// TestSyncIntoACarriedViewWritesNoNewViewRecord makes sure that a node that syncs into a view with a carried proposal
+// writes no new view record, which doesn't hold the proposal, so that a restart doesn't start the view without it. The
+// pre-prepare that the view saves for the carried proposal is the record of the new view.
+func TestSyncIntoACarriedViewWritesNoNewViewRecord(t *testing.T) {
+	for _, test := range []struct {
+		description string
+		carried     *types.Proposal
+		newView     bool
+	}{
+		{description: "with a carried proposal", carried: newCarriedProposal(11, 1)},
+		{description: "without one", newView: true},
+	} {
+		t.Run(test.description, func(t *testing.T) {
+			// The node is in view 5 at sequence 11, and the others are in view 6 at sequence 11.
+			fixture := newSyncFixture(t, 10, 5, 10, 5)
+			if test.carried != nil {
+				fixture.controller.Comm.(*stateRespondingComm).carried = proposalToProto(*test.carried)
+			}
+			fixture.controller.Verifier = noopVerifier{}
+			fixture.controller.currView = &View{Number: 5, abortChan: make(chan struct{})}
+
+			view, seq, _, carried := fixture.controller.sync()
+			require.Equal(t, uint64(6), view)
+			require.Equal(t, uint64(11), seq)
+			require.Equal(t, test.carried, carried)
+
+			var newViews int
+			for _, saved := range fixture.state.SavedMessages {
+				if saved.GetNewView() != nil {
+					newViews++
+				}
+			}
+			if test.newView {
+				require.Equal(t, 1, newViews)
+			} else {
+				require.Zero(t, newViews, "the node wrote a new view record without the carried proposal")
+			}
+		})
+	}
+}
+
 // TestASyncWithAReconfigKeepsTheView makes sure that a sync that brings a reconfiguration doesn't move the controller
 // to the view it collected, from the run loop and on start, where the view starts at the checkpoint.
 func TestASyncWithAReconfigKeepsTheView(t *testing.T) {

@@ -952,24 +952,6 @@ func (c *Controller) sync() (viewNum uint64, seq uint64, decisions uint64, carri
 			c.maybePruneInFlight(latestDecisionMetadata)
 		}
 
-		newViewToSave := &protos.SavedMessage{
-			Content: &protos.SavedMessage_NewView{
-				NewView: &protos.ViewMetadata{
-					ViewId:          response.View,
-					LatestSequence:  latestDecisionSeq,
-					DecisionsInView: 0,
-				},
-			},
-		}
-		// A sync new view record is not a truncation point: the in-flight
-		// proposal, if there is one, must stay recoverable.
-		if err := c.State.Save(newViewToSave, false); err != nil {
-			c.Logger.Panicf("Failed to save message to state, error: %v", err)
-		}
-		c.viewTransitionLock.Unlock()
-
-		newViewNum = response.View
-		newDecisionsInView = 0
 		// The other nodes may have carried a proposal into the view at this sequence, and the view must start with it.
 		// It is returned only with its sequence, which the node continues at unless it already decided it.
 		if response.Seq == newProposalSequence {
@@ -978,6 +960,32 @@ func (c *Controller) sync() (viewNum uint64, seq uint64, decisions uint64, carri
 			c.Logger.Infof("Node %d doesn't start view %d with the carried proposal for sequence %d, since its next sequence is %d",
 				c.ID, response.View, response.Seq, newProposalSequence)
 		}
+
+		// A node that starts the view with a carried proposal writes no new view record, since the record doesn't hold
+		// the proposal: the pre-prepare that the view saves for it is the record of the new view. Until then, a restart
+		// is in the earlier view, and a sync brings the node back with the carried proposal. If the view never saves
+		// that pre-prepare, as when the proposal fails verification, it runs without a record of it, but it also sends
+		// nothing in it before it saves a record, so a restart in the earlier view costs only a sync.
+		if carried == nil {
+			newViewToSave := &protos.SavedMessage{
+				Content: &protos.SavedMessage_NewView{
+					NewView: &protos.ViewMetadata{
+						ViewId:          response.View,
+						LatestSequence:  latestDecisionSeq,
+						DecisionsInView: 0,
+					},
+				},
+			}
+			// A sync new view record is not a truncation point: the in-flight
+			// proposal, if there is one, must stay recoverable.
+			if err := c.State.Save(newViewToSave, false); err != nil {
+				c.Logger.Panicf("Failed to save message to state, error: %v", err)
+			}
+		}
+		c.viewTransitionLock.Unlock()
+
+		newViewNum = response.View
+		newDecisionsInView = 0
 	} else if latestDecisionMetadata != nil {
 		// It has to be decided on every sync, not only when a new view record is saved,
 		// otherwise a stale proposal stays in flight and makes the node's view data
@@ -1095,6 +1103,7 @@ func (c *Controller) syncOnStart(startViewNumber uint64, startProposalSequence u
 		decisions = syncDecsions
 	}
 	// The carried proposal is for the view and sequence sync returned, so the view starts with it only if it is that one.
+	// It is, since sync returns at least the sequence after the checkpoint, which is where Start starts.
 	if viewNum == syncView && seq == syncSeq {
 		carried = syncCarried
 	}
