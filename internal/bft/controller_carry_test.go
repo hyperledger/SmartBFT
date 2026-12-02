@@ -250,12 +250,14 @@ func TestViewWithACarriedProposalIsNotRestartedForNothing(t *testing.T) {
 	require.Len(t, builder.views, 1, "the view at sequence 6 already runs")
 }
 
-// acceptingVerifier accepts every proposal.
+// acceptingVerifier accepts every proposal, which has no requests.
 type acceptingVerifier struct {
 	noopVerifier
 }
 
 func (acceptingVerifier) VerifyProposal(types.Proposal) ([]types.RequestInfo, error) { return nil, nil }
+
+func (acceptingVerifier) RequestsFromProposal(types.Proposal) []types.RequestInfo { return nil }
 
 // TestRestoredCarriedProposalIsKeptOnRestart makes sure that the controller knows the carried proposal of a view that
 // was restored from the write ahead log in the middle of it, so that a restart of the view at that sequence keeps it,

@@ -374,10 +374,13 @@ func (pm *ProposalMaker) NewProposer(leader, proposalSequence, viewNum, decision
 		view.DecisionsInView = decisionsInView
 	}
 
+	// The restore can put the view in the middle of a proposal of an earlier view, which the node left for this one, so
+	// this view starts afresh at that sequence, and can start with a carried proposal there.
 	if viewNum > view.Number {
 		view.Number = viewNum
 		view.DecisionsInView = decisionsInView
-		restoredCarried = nil // restored in an earlier view
+		view.Phase = COMMITTED
+		restoredCarried = nil
 	}
 
 	// A view restored in the middle of a carried proposal starts with it. Otherwise it uses carried only if it isn't in
