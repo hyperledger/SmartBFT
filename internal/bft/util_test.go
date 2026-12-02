@@ -7,9 +7,11 @@ package bft
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hyperledger/SmartBFT/pkg/api"
 	"github.com/hyperledger/SmartBFT/pkg/metrics/disabled"
@@ -622,6 +624,11 @@ func TestNewProposerReportsTheCarriedProposalItStartsWith(t *testing.T) {
 			state: &restoringState{seq: 5, proposal: carried, view: 2, phase: PROPOSED},
 		},
 		{
+			description: "restored in the middle of a proposal of an earlier view, and given a carried one", viewNum: 3,
+			carried: carried, startsWith: carried, viewCarried: carried,
+			state: &restoringState{seq: 5, proposal: carriedAt(2, 5), view: 2, phase: PREPARED},
+		},
+		{
 			description: "restored in the middle of a carried proposal, and given it again", viewNum: 2, carried: carried, startsWith: carried,
 			state: &restoringState{seq: 5, proposal: carried, view: 2, phase: PROPOSED},
 		},
@@ -646,6 +653,116 @@ func TestNewProposerReportsTheCarriedProposalItStartsWith(t *testing.T) {
 			require.Equal(t, test.viewNum, published.ViewNum)
 			require.Same(t, test.startsWith, published.Carried, "the view publishes it")
 			require.Same(t, test.viewCarried, view.(*View).Carried, "the view gets the carried proposal only if it starts with it")
+		})
+	}
+}
+
+// appendingWAL is a write ahead log that records what is appended to it.
+type appendingWAL struct {
+	lock       sync.Mutex
+	truncateTo []bool
+}
+
+func (w *appendingWAL) Append(_ []byte, truncateTo bool) error {
+	w.lock.Lock()
+	defer w.lock.Unlock()
+	w.truncateTo = append(w.truncateTo, truncateTo)
+	return nil
+}
+
+func (w *appendingWAL) truncations() []bool {
+	w.lock.Lock()
+	defer w.lock.Unlock()
+	return slices.Clone(w.truncateTo)
+}
+
+// broadcastingComm records what a view broadcasts.
+type broadcastingComm struct {
+	stubComm
+	sent chan *protos.Message
+}
+
+func (c *broadcastingComm) BroadcastConsensus(m *protos.Message) { c.sent <- m }
+
+// TestNewProposerStartsALaterViewAfresh makes sure that a view restored in the middle of a proposal of an earlier view
+// starts afresh in a later view, and can start with a carried proposal there.
+func TestNewProposerStartsALaterViewAfresh(t *testing.T) {
+	proposal := &protos.Proposal{
+		Header:   []byte{1},
+		Payload:  []byte{1},
+		Metadata: MarshalOrPanic(&protos.ViewMetadata{ViewId: 2, LatestSequence: 5}),
+	}
+	proposed := MarshalOrPanic(&protos.SavedMessage{
+		Content: &protos.SavedMessage_ProposedRecord{
+			ProposedRecord: &protos.ProposedRecord{
+				PrePrepare: &protos.PrePrepare{View: 2, Seq: 5, Proposal: proposal},
+				Prepare:    &protos.Prepare{View: 2, Seq: 5, Digest: proposalFromProto(proposal).Digest()},
+			},
+		},
+	})
+	committed := MarshalOrPanic(&protos.SavedMessage{
+		Content: &protos.SavedMessage_Commit{
+			Commit: &protos.Message{Content: &protos.Message_Commit{Commit: &protos.Commit{
+				View: 2, Seq: 5, Digest: proposalFromProto(proposal).Digest(), Signature: &protos.Signature{Signer: 2},
+			}}},
+		},
+	})
+
+	for _, test := range []struct {
+		description string
+		entries     [][]byte
+		carried     bool // the later view starts with the restored proposal, carried into it
+	}{
+		{description: "proposed", entries: [][]byte{proposed}},
+		{description: "prepared, and carried into the later view", entries: [][]byte{proposed, committed}, carried: true},
+	} {
+		t.Run(test.description, func(t *testing.T) {
+			inFlight := &InFlightData{}
+			wal := &appendingWAL{}
+			comm := &broadcastingComm{sent: make(chan *protos.Message, 10)}
+			maker := &ProposalMaker{
+				N:                4,
+				NodesList:        []uint64{1, 2, 3, 4},
+				SelfID:           2,
+				Checkpoint:       &types.Checkpoint{},
+				State:            &PersistedState{Entries: test.entries, Logger: zap.NewNop().Sugar(), InFlightProposal: inFlight, WAL: wal},
+				InFlight:         inFlight,
+				Comm:             comm,
+				Verifier:         acceptingVerifier{},
+				Logger:           zap.NewNop().Sugar(),
+				MetricsView:      api.NewMetricsView(&disabled.Provider{}),
+				MetricsBlacklist: api.NewMetricsBlacklist(&disabled.Provider{}),
+				ViewSequences:    &atomic.Value{},
+				InMsqQSize:       10,
+			}
+			var carried *types.Proposal
+			if test.carried {
+				restored := proposalFromProto(proposal)
+				carried = &restored
+			}
+
+			proposer, phase, startsWith := maker.NewProposer(1, 5, 3, 0, 3, carried)
+			require.Equal(t, Phase(COMMITTED), phase, "the later view is still in the middle of the earlier view's proposal")
+			require.Equal(t, carried, startsWith)
+			require.NotNil(t, inFlight.InFlightProposal(), "the in flight data lost the proposal")
+			require.True(t, proto.Equal(proposal, proposalToProto(*inFlight.InFlightProposal())))
+			require.Equal(t, test.carried, inFlight.IsInFlightPrepared())
+
+			proposer.Start()
+			defer proposer.Abort()
+			if !test.carried {
+				select {
+				case m := <-comm.sent:
+					t.Fatalf("the view sent %v while it waits for a proposal", m)
+				case <-time.After(100 * time.Millisecond):
+				}
+				return
+			}
+			// the view starts with the carried proposal: it sends its prepare of view 3, and keeps the earlier commit
+			prepare := (<-comm.sent).GetPrepare()
+			require.NotNil(t, prepare)
+			require.Equal(t, uint64(3), prepare.GetView())
+			require.Equal(t, []bool{false}, wal.truncations(), "the pre-prepare of the carried proposal truncated the log")
 		})
 	}
 }
