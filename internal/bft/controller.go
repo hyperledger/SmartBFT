@@ -497,17 +497,16 @@ func (c *Controller) changeView(newViewNumber uint64, newProposalSequence uint64
 		return
 	}
 
-	// The node may have decided the carried proposal since it was asked for, as the decision of a view that was being
-	// aborted, which the controller delivers before it gets here. The view changer checks it too, but the decision can be
-	// delivered after it checked. Then the proposal isn't carried again.
-	// The view changer wrote no new view record, since the view was to save the pre-prepare of the carried proposal as
-	// its record, so the controller writes it, once the current view stopped, and the view starts after the decision.
+	// A node that decided the carried proposal carries it into a new view to vote for it (see decide). If it decided
+	// past it, for example by a sync, it doesn't carry it, and then writes the new view record that the view changer
+	// left to the carried pre-prepare, and starts the view after its decisions.
 	var saveNewView bool
-	if seq, ok := carriedSequence(carried); ok && seq <= c.latestSeq() {
+	latest := c.latestSeq()
+	if seq, ok := carriedSequence(carried); ok && (seq < latest || seq == latest && (!c.decided(carried) || newViewNumber <= latestView)) {
 		c.Logger.Debugf("Got view change to %d with a carried proposal for sequence %d, which is already decided", newViewNumber, seq)
 		carried = nil
 		saveNewView = true
-		newProposalSequence = max(newProposalSequence, c.latestSeq()+1)
+		newProposalSequence = max(newProposalSequence, latest+1)
 	}
 
 	// A view that started with a carried proposal keeps it when it is restarted at that sequence, for example after a
@@ -517,7 +516,7 @@ func (c *Controller) changeView(newViewNumber uint64, newProposalSequence uint64
 		runningCarried = c.carriedAt(newProposalSequence)
 	}
 	if c.refusesCarried(newViewNumber, newProposalSequence, carried) {
-		c.Logger.Warnf("Got view change to %d at sequence %d with a carried proposal, but the view started there with another one, or with none", newViewNumber, newProposalSequence)
+		c.Logger.Warnf("Got view change to %d at sequence %d with a carried proposal, but the view started there with another one, or with none, or runs past it", newViewNumber, newProposalSequence)
 		return
 	}
 	if carried == nil {
@@ -577,11 +576,27 @@ func (c *Controller) carriedAt(seq uint64) *types.Proposal {
 	return c.carried
 }
 
+// votesForDecidedCarried returns whether the running view is at the sequence it started at with a carried proposal,
+// which the node already decided, and so votes for it again.
+func (c *Controller) votesForDecidedCarried() bool {
+	running := c.runningViewSequence()
+	return c.carried != nil && running.ViewActive && running.ProposalSeq == c.startSeq && c.decided(c.carried)
+}
+
+// decided returns whether the given proposal is the last decision of the node.
+func (c *Controller) decided(proposal *types.Proposal) bool {
+	lastDecision, _ := c.Checkpoint.Get()
+	return isLastDecision(lastDecision, *proposal)
+}
+
 // refusesCarried returns whether the controller refuses to start the given view at the given sequence with the given
 // carried proposal: the view keeps what it started with at a sequence, since it may have voted for another proposal
-// there, or proposed one. The caller must hold viewTransitionLock.
+// there, or proposed one, and it doesn't move back from a later sequence. The caller must hold viewTransitionLock.
 func (c *Controller) refusesCarried(view, seq uint64, carried *types.Proposal) bool {
-	return carried != nil && view == c.getCurrentViewNumber() && seq == c.startSeq && !sameCarried(carried, c.carriedAt(seq))
+	if carried == nil || view != c.getCurrentViewNumber() {
+		return false
+	}
+	return seq == c.startSeq && !sameCarried(carried, c.carriedAt(seq)) || c.runningViewSequence().ProposalSeq > seq
 }
 
 // sameCarried returns whether the two carried proposals, which can be nil, are the same.
@@ -677,8 +692,8 @@ func (c *Controller) AbortView(view uint64, cancel <-chan struct{}) {
 //
 // If carried isn't nil, the caller will ask for the view with it. If the
 // controller would refuse it, since the view already runs at that sequence
-// without it or with another one (see changeView), the running view is not
-// aborted, and it returns false.
+// without it or with another one (see changeView), or already runs past that
+// sequence, the running view is not aborted, and it returns false.
 func (c *Controller) AbortViewAndHold(view uint64, carried *types.Proposal, cancel <-chan struct{}) bool {
 	c.Logger.Debugf("AbortViewAndHold, the current view num is %d", c.getCurrentViewNumber())
 
@@ -693,7 +708,7 @@ func (c *Controller) AbortViewAndHold(view uint64, carried *types.Proposal, canc
 	}
 
 	if seq, ok := carriedSequence(carried); ok && c.refusesCarried(view, seq, carried) {
-		c.Logger.Warnf("Not aborting view %d for a carried proposal at sequence %d, since the view started there with another one, or with none", view, seq)
+		c.Logger.Warnf("Not aborting view %d for a carried proposal at sequence %d, since the view started there with another one, or with none, or is past it", view, seq)
 		// the view keeps running, so its leader goes on proposing
 		if iAm, _ := c.iAmTheLeader(); iAm {
 			c.Batcher.Reset()
@@ -806,13 +821,24 @@ func (c *Controller) run() {
 }
 
 func (c *Controller) decide(d decision) {
-	c.Logger.Debugf("Delivering to app from Controller decide the last decision proposal")
-	reconfig := c.Deliver.Deliver(d.proposal, d.signatures)
-	if reconfig.InLatestDecision {
-		c.close()
+	md := &protos.ViewMetadata{}
+	if err := proto.Unmarshal(d.proposal.Metadata, md); err != nil {
+		c.Logger.Panicf("Failed to unmarshal proposal metadata, error: %v", err)
 	}
-	c.Logger.Debugf("Node %d delivered proposal", c.ID)
-	c.removeDeliveredFromPool(d)
+
+	// A node that already decided a carried proposal, in the view it was proposed in or by a sync, votes for it again in
+	// the view it was carried into, but doesn't deliver it twice.
+	if md.GetLatestSequence() < c.latestSeq() || c.decided(&d.proposal) {
+		c.Logger.Debugf("Node %d already has the decision at sequence %d, not delivering it again", c.ID, md.GetLatestSequence())
+	} else {
+		c.Logger.Debugf("Delivering to app from Controller decide the last decision proposal")
+		reconfig := c.Deliver.Deliver(d.proposal, d.signatures)
+		if reconfig.InLatestDecision {
+			c.close()
+		}
+		c.Logger.Debugf("Node %d delivered proposal", c.ID)
+	}
+	c.removeDeliveredFromPool(d) // a decision brought by a sync didn't remove them
 	close(d.delivered)
 	if c.stopped() {
 		return
@@ -829,10 +855,6 @@ func (c *Controller) decide(d decision) {
 		c.Logger.Debugf("Node %d delivered a decision from a view that was replaced, skipping view bookkeeping", c.ID)
 		c.MaybePruneRevokedRequests()
 		return
-	}
-	md := &protos.ViewMetadata{}
-	if err := proto.Unmarshal(d.proposal.Metadata, md); err != nil {
-		c.Logger.Panicf("Failed to unmarshal proposal metadata, error: %v", err)
 	}
 
 	// A proposal carried from an earlier view doesn't count as a decision in this view, so the leader doesn't rotate
@@ -972,6 +994,13 @@ func (c *Controller) sync() (viewNum uint64, seq uint64, decisions uint64, carri
 	} else {
 		nothingNew = response.View <= controllerViewNum && latestDecisionViewNum < controllerViewNum && !advanced
 	}
+	// A view that votes for its carried proposal, which the node already decided, keeps running while the others are
+	// still at its sequence in this view: they may need its vote. It moves on once it decides it again (see decide).
+	if response != nil && response.View == controllerViewNum && response.Seq == c.startSeq && c.votesForDecidedCarried() &&
+		sameCarried(response.Carried, c.carried) {
+		c.Logger.Debugf("Node %d still votes for the carried proposal at sequence %d", c.ID, c.startSeq)
+		nothingNew = true
+	}
 	if nothingNew {
 		// Like every sync, it decides whether the in-flight proposal is stale.
 		if latestDecisionMetadata != nil {
@@ -1074,6 +1103,11 @@ func (c *Controller) maybePruneInFlight(syncResultViewMD *protos.ViewMetadata) {
 	// If in-flight sequence is higher than latest committed sequence then in-flight might still be relevant
 	if syncResultViewMD.GetLatestSequence() < inFlightMD.GetLatestSequence() {
 		c.Logger.Infof("In-flight sequence is %d but latest committed sequence is %d, will not delete in-flight", inFlightMD.GetLatestSequence(), syncResultViewMD.GetLatestSequence())
+		return
+	}
+	// The running view still votes for the in-flight proposal, which it carries, and saves its votes for it.
+	if c.votesForDecidedCarried() && sameProposal(*inFlight, *c.carried) {
+		c.Logger.Debugf("The view still votes for the in-flight proposal, will not delete it")
 		return
 	}
 	// Else we have replicated the in-flight proposal from another node or have committed it in the past,
@@ -1301,10 +1335,9 @@ func (c *Controller) Decide(proposal types.Proposal, signatures []types.Signatur
 
 // enqueueDecision hands a decision to the controller when the view that decided it is
 // already stopping. The decision was accepted by a quorum, so it must not be lost:
-// the controller delivers it once it is no longer busy. If the view changer has
-// already delivered the same proposal, MutuallyExclusiveDeliver skips delivering it
-// again by comparing the checkpoint sequence, so the application does not receive it
-// twice.
+// the controller delivers it once it is no longer busy. If the node already has the
+// decision, for example because the view changer delivered it, decide doesn't deliver
+// it again, so the application does not receive it twice.
 func (c *Controller) enqueueDecision(d decision) {
 	select {
 	case c.decisionChan <- d:

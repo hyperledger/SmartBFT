@@ -1840,6 +1840,35 @@ func TestViewStartsWithACarriedProposal(t *testing.T) {
 	}
 }
 
+// TestViewDoesNotVerifyADecidedCarriedProposalAgain makes sure that a node that already decided the carried proposal,
+// and starts the next view with it to vote for it, doesn't ask the application to verify it again: the application may
+// no longer accept it, for example because it already appended it.
+func TestViewDoesNotVerifyADecidedCarriedProposalAgain(t *testing.T) {
+	sent := make(chan *protos.Message, 10)
+	comm := &mocks.CommMock{}
+	comm.On("BroadcastConsensus", mock.Anything).Run(func(args mock.Arguments) {
+		sent <- args.Get(0).(*protos.Message)
+	})
+	verifier := &mocks.VerifierMock{} // no VerifyProposal: a call fails the test
+	verifier.On("RequestsFromProposal", mock.Anything).Return(nil)
+	view := newCarryingView(4, carriedProposal, comm, verifier)
+	view.InFlight = &bft.InFlightData{}
+	decided := &protos.Proposal{
+		Header:               carriedProposal.Header,
+		Payload:              carriedProposal.Payload,
+		Metadata:             carriedProposal.Metadata,
+		VerificationSequence: uint64(carriedProposal.VerificationSequence),
+	}
+	view.RetrieveCheckpoint = func() (*protos.Proposal, []*protos.Signature) { return decided, nil }
+
+	view.Start()
+	defer view.Abort()
+	prepare := nextMessage(t, sent).GetPrepare()
+	require.NotNil(t, prepare, "the view doesn't vote for the carried proposal")
+	require.Equal(t, uint64(2), prepare.GetView())
+	verifier.AssertNotCalled(t, "VerifyProposal", mock.Anything)
+}
+
 // TestViewCountsTheProposalAfterACarriedOne makes sure that after deciding a carried proposal, which doesn't count in
 // the view, the view accepts the leader's next proposal with no decisions in the view, and counts it.
 func TestViewCountsTheProposalAfterACarriedOne(t *testing.T) {

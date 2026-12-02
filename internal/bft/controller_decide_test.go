@@ -220,6 +220,26 @@ func decisionInView(t *testing.T, view Proposer, proposedInView, seq uint64) dec
 	return d
 }
 
+// removingPool is a request pool that records the requests removed from it.
+type removingPool struct {
+	timersPool
+	removed []types.RequestInfo
+}
+
+func (p *removingPool) RemoveRequest(request types.RequestInfo) error {
+	p.removed = append(p.removed, request)
+	return nil
+}
+
+func isClosed(c chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
 // timersPool is a request pool that only restarts its timers.
 type timersPool struct {
 	RequestPool

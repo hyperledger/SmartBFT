@@ -1236,15 +1236,15 @@ func (v *ViewChanger) processNewViewMsg(msg *protos.NewView) {
 	// from writing until ReleaseViewWrite below. If the controller has already moved
 	// to a newer view, this new view message is stale. If the controller would refuse
 	// the carried proposal, since a sync started the view at that sequence without it,
-	// the view keeps running, and the view change ends when the view changer handles
-	// the view that sync informed it of.
+	// or moved it past that sequence, the view keeps running, and the view change ends
+	// when the view changer handles the view that sync informed it of.
 	if !v.Controller.AbortViewAndHold(v.currView, carried, v.stopChan) {
 		v.Logger.Infof("Node %d doesn't change to view %d, since the controller is in a later view, or refuses the carried proposal", v.SelfID, v.currView)
 		return
 	}
 
-	// The node may have decided the in flight proposal since it was checked: then it doesn't carry it, and if it
-	// decided another proposal there, it doesn't change the view.
+	// The node may have decided the in flight proposal, or past it, since it was checked: it then carries it only to vote
+	// for it, or not at all, and if it decided another proposal there, it doesn't change the view.
 	if carried != nil {
 		if carried, ok = v.inFlightToCarry(inFlightProposal); !ok {
 			v.Controller.ReleaseViewWrite()
@@ -1283,7 +1283,11 @@ func (v *ViewChanger) processNewViewMsg(msg *protos.NewView) {
 	v.realView = v.currView
 	v.MetricsViewChange.RealView.Set(float64(v.realView))
 	v.nvs.clear()
-	v.Controller.ViewChanged(v.currView, mySequence+1, carried)
+	nextSequence := mySequence + 1
+	if seq, ok := carriedSequence(carried); ok {
+		nextSequence = seq // the node may have decided it, and then votes for it there again
+	}
+	v.Controller.ViewChanged(v.currView, nextSequence, carried)
 
 	v.RequestsTimer.RestartTimers()
 	v.checkTimeout = false
@@ -1307,8 +1311,9 @@ func (v *ViewChanger) deliverDecision(proposal types.Proposal, signatures []type
 	v.Pruner.MaybePruneRevokedRequests()
 }
 
-// inFlightToCarry returns the in flight proposal that the new view carries, or nil if the node already decided it. It
-// returns false if the node decided another proposal at its sequence.
+// inFlightToCarry returns the in flight proposal that the new view carries, or nil if the node already decided past it.
+// A node that already decided it carries it too, so that it votes for it in the new view, where the others may need its
+// vote, but it doesn't deliver it again. It returns false if the node decided another proposal at its sequence.
 func (v *ViewChanger) inFlightToCarry(proposal *protos.Proposal) (carried *types.Proposal, ok bool) {
 	myLastDecision, _ := v.Checkpoint.Get()
 	if proposal == nil {
@@ -1325,12 +1330,13 @@ func (v *ViewChanger) inFlightToCarry(proposal *protos.Proposal) (carried *types
 			v.Logger.Panicf("Node %d is unable to unmarshal its own last decision metadata from checkpoint, err: %v", v.SelfID, err)
 		}
 		if lastDecisionMD.GetLatestSequence() == proposalMD.GetLatestSequence() {
-			v.Logger.Debugf("Node %d already decided on sequence %d, so it doesn't carry the in flight proposal with the same sequence", v.SelfID, lastDecisionMD.GetLatestSequence())
 			if !proto.Equal(myLastDecision, proposal) {
 				v.Logger.Warnf("Node %d compared its last decision with the in flight proposal, which has the same sequence, but they are not equal", v.SelfID)
 				return nil, false
 			}
-			return nil, true // I already decided on the in flight proposal
+			v.Logger.Debugf("Node %d already decided the in flight proposal at sequence %d, and carries it to vote for it", v.SelfID, lastDecisionMD.GetLatestSequence())
+			decided := proposalFromProto(proposal)
+			return &decided, true
 		}
 		if lastDecisionMD.GetLatestSequence() > proposalMD.GetLatestSequence() {
 			// for example, a sync delivered it and later ones, while the node waited for its view to stop

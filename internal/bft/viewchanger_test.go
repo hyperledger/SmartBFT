@@ -2129,8 +2129,8 @@ func TestCheckInFlightWithProposal(t *testing.T) {
 // TestCarryInFlight makes sure that a new view with an in flight proposal that may have been decided carries it into
 // the new view, with its bytes unchanged, instead of committing it in the view it was proposed in. The node writes no
 // new view record, since the pre-prepare that the new view saves for the carried proposal is the record. If the node
-// decides the proposal while it stops its view, it doesn't carry it, and writes the new view record, and if it decides
-// another proposal there, it doesn't change the view.
+// decides the proposal while it stops its view, it still carries it, to vote for it, and if it decides another proposal
+// there, it doesn't change the view.
 func TestCarryInFlight(t *testing.T) {
 	for _, decidedOnAbort := range []string{"nothing", "the in flight proposal", "another proposal"} {
 		t.Run("decided while the view stops: "+decidedOnAbort, func(t *testing.T) {
@@ -2212,7 +2212,8 @@ func testCarryInFlight(t *testing.T, decidedOnAbort string) {
 	case "nothing":
 		require.Equal(t, viewChanged{view: 1, seq: 2, carried: &carried}, waitForViewChanged(t, viewChangedChan))
 	case "the in flight proposal":
-		require.Equal(t, viewChanged{view: 1, seq: 3}, waitForViewChanged(t, viewChangedChan))
+		// it carries it all the same, to vote for it
+		require.Equal(t, viewChanged{view: 1, seq: 2, carried: &carried}, waitForViewChanged(t, viewChangedChan))
 	}
 
 	vc.Stop()
@@ -2225,19 +2226,14 @@ func testCarryInFlight(t *testing.T, decidedOnAbort string) {
 	app.AssertNotCalled(t, "Deliver", mock.Anything, mock.Anything)
 	require.Equal(t, []*types.Proposal{nil, &carried}, abortedFor)
 	require.NotNil(t, state.SavedMessages[0].GetViewChange())
-	if decidedOnAbort == "the in flight proposal" {
-		require.Len(t, state.SavedMessages, 2)
-		require.NotNil(t, state.SavedMessages[1].GetNewView())
-	} else {
-		require.Len(t, state.SavedMessages, 1, "the node wrote a new view record")
-	}
+	require.Len(t, state.SavedMessages, 1, "the node wrote a new view record")
 	require.NotContains(t, state.TruncateTo, true)
 }
 
-// TestAlreadyDecidedInFlightIsNotCarried makes sure that a node that already decided the in flight proposal, or later
-// ones too, doesn't carry it into the new view: it writes the new view record and starts the new view after its last
-// decision.
-func TestAlreadyDecidedInFlightIsNotCarried(t *testing.T) {
+// TestAlreadyDecidedInFlightProposal makes sure that a node that already decided the in flight proposal carries it into
+// the new view all the same, to vote for it there, and that a node that decided later ones too doesn't: it writes the
+// new view record and starts the new view after its last decision.
+func TestAlreadyDecidedInFlightProposal(t *testing.T) {
 	for _, lastDecision := range []uint64{2, 3} { // the in flight proposal is at sequence 2
 		t.Run(fmt.Sprintf("last decision at %d", lastDecision), func(t *testing.T) {
 			verifier := &mocks.VerifierMock{}
@@ -2271,8 +2267,17 @@ func TestAlreadyDecidedInFlightIsNotCarried(t *testing.T) {
 				},
 			})
 
-			require.Equal(t, viewChanged{view: 1, seq: lastDecision + 1}, waitForViewChanged(t, viewChangedChan))
+			changed := waitForViewChanged(t, viewChangedChan)
 			app.AssertNotCalled(t, "Deliver", mock.Anything, mock.Anything)
+			if lastDecision == 2 {
+				inFlight := proposalFromViewData(preparedInFlightViewData())
+				require.Equal(t, viewChanged{view: 1, seq: 2, carried: &inFlight}, changed)
+				for _, saved := range state.SavedMessages {
+					require.Nil(t, saved.GetNewView(), "the node wrote a new view record")
+				}
+				return
+			}
+			require.Equal(t, viewChanged{view: 1, seq: lastDecision + 1}, changed)
 			require.NotNil(t, state.SavedMessages[len(state.SavedMessages)-1].GetNewView(), "the node writes the new view record")
 		})
 	}
@@ -2556,10 +2561,12 @@ func TestDontCommitInFlight(t *testing.T) {
 
 	vc.HandleMessage(1, msg)
 
+	// the node already decided the in flight proposal, so it doesn't deliver it, but it carries it into view 1 at its
+	// sequence, to vote for it there
 	num := <-viewNumChan
 	require.Equal(t, uint64(1), num)
 	num = <-seqNumChan
-	require.Equal(t, uint64(3), num)
+	require.Equal(t, uint64(2), num)
 
 	vc.Stop()
 
