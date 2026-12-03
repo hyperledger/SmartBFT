@@ -1311,9 +1311,10 @@ func (v *ViewChanger) deliverDecision(proposal types.Proposal, signatures []type
 	v.Pruner.MaybePruneRevokedRequests()
 }
 
-// inFlightToCarry returns the in flight proposal that the new view carries, or nil if the node already decided past it.
-// A node that already decided it carries it too, so that it votes for it in the new view, where the others may need its
-// vote, but it doesn't deliver it again. It returns false if the node decided another proposal at its sequence.
+// inFlightToCarry returns the in flight proposal that the new view carries. A node that already decided it carries it
+// too, so that it votes for it in the new view, where the others may need its vote, but it doesn't deliver it again. It
+// returns nil and true if the node decided past it, so there is nothing to carry, and nil and false if the node decided
+// another proposal at its sequence, so it doesn't change the view.
 func (v *ViewChanger) inFlightToCarry(proposal *protos.Proposal) (carried *types.Proposal, ok bool) {
 	myLastDecision, _ := v.Checkpoint.Get()
 	if proposal == nil {

@@ -1842,7 +1842,8 @@ func TestViewStartsWithACarriedProposal(t *testing.T) {
 
 // TestViewDoesNotVerifyADecidedCarriedProposalAgain makes sure that a node that already decided the carried proposal,
 // and starts the next view with it to vote for it, doesn't ask the application to verify it again: the application may
-// no longer accept it, for example because it already appended it.
+// no longer accept it, for example because it already appended it. The view still checks the proposal's view and
+// verification sequence.
 func TestViewDoesNotVerifyADecidedCarriedProposalAgain(t *testing.T) {
 	sent := make(chan *protos.Message, 10)
 	comm := &mocks.CommMock{}
@@ -1851,6 +1852,7 @@ func TestViewDoesNotVerifyADecidedCarriedProposalAgain(t *testing.T) {
 	})
 	verifier := &mocks.VerifierMock{} // no VerifyProposal: a call fails the test
 	verifier.On("RequestsFromProposal", mock.Anything).Return(nil)
+	verifier.On("VerificationSequence").Return(uint64(1))
 	view := newCarryingView(4, carriedProposal, comm, verifier)
 	view.InFlight = &bft.InFlightData{}
 	decided := &protos.Proposal{
@@ -2002,7 +2004,8 @@ func TestViewIgnoresACarriedProposalOfAnotherSequence(t *testing.T) {
 }
 
 // TestViewComplainsAboutABadCarriedProposal makes sure that a view still checks the requests, the verification
-// sequence and the view of a carried proposal, and complains and syncs instead of preparing it if they are wrong.
+// sequence and the view of a carried proposal, and complains and syncs instead of preparing it if they are wrong. It
+// checks the verification sequence also of a carried proposal that the node already decided.
 func TestViewComplainsAboutABadCarriedProposal(t *testing.T) {
 	otherVerificationSequence := carriedProposal
 	otherVerificationSequence.VerificationSequence = 2
@@ -2015,9 +2018,11 @@ func TestViewComplainsAboutABadCarriedProposal(t *testing.T) {
 		description string
 		carried     types.Proposal
 		verifyErr   error
+		decided     bool
 	}{
 		{description: "rejected by the application", carried: carriedProposal, verifyErr: errors.New("bad requests")},
 		{description: "another verification sequence", carried: otherVerificationSequence},
+		{description: "decided, with another verification sequence", carried: otherVerificationSequence, decided: true},
 		{description: "proposed in a later view", carried: laterView},
 	} {
 		t.Run(test.description, func(t *testing.T) {
@@ -2032,7 +2037,17 @@ func TestViewComplainsAboutABadCarriedProposal(t *testing.T) {
 			verifier := &mocks.VerifierMock{}
 			verifier.On("VerificationSequence").Return(uint64(1))
 			verifier.On("VerifyProposal", mock.Anything).Return(nil, test.verifyErr)
+			verifier.On("RequestsFromProposal", mock.Anything).Return(nil)
 			view := newCarryingView(4, test.carried, &mocks.CommMock{}, verifier)
+			if test.decided {
+				decided := &protos.Proposal{
+					Header:               test.carried.Header,
+					Payload:              test.carried.Payload,
+					Metadata:             test.carried.Metadata,
+					VerificationSequence: uint64(test.carried.VerificationSequence),
+				}
+				view.RetrieveCheckpoint = func() (*protos.Proposal, []*protos.Signature) { return decided, nil }
+			}
 			view.FailureDetector = fd
 			view.Sync = synchronizer
 			view.Start()
