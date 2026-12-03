@@ -162,6 +162,7 @@ func (c *Consensus) Start() error {
 	if restore {
 		c.restoreViewChange()
 	}
+	seq = c.restartSequence(seq)
 
 	c.waitForEachOther()
 
@@ -584,6 +585,23 @@ func (c *Consensus) setViewAndSeq(view, seq, dec uint64) (newView, newSeq, newDe
 	return newView, newSeq, newDec, restore
 }
 
+// restartSequence returns the sequence before the one the node restarts at, given the one setViewAndSeq returned. If the
+// last record is the node's last decision, carried into a later view, the node restarts at that decision's sequence, so
+// that the view restores the proposal and votes for it again (see Controller.Start). Only Start calls it: the write
+// ahead log content that a reconfiguration has is from the start.
+func (c *Consensus) restartSequence(seq uint64) uint64 {
+	lastDecision, _ := c.checkpoint.Get()
+	carriesDecision, err := c.state.CarriesDecision(lastDecision)
+	if err != nil {
+		c.Logger.Panicf("Failed loading the last proposal record, error: %v", err)
+	}
+	if !carriesDecision {
+		return seq
+	}
+	c.Logger.Debugf("Restarting at sequence %d, which the node decided and carried into a later view", seq)
+	return seq - 1
+}
+
 func (c *Consensus) waitForEachOther() {
 	c.viewChanger.ControllerStartedWG = sync.WaitGroup{}
 	c.viewChanger.ControllerStartedWG.Add(1)
@@ -592,7 +610,8 @@ func (c *Consensus) waitForEachOther() {
 
 func (c *Consensus) startComponents(view, seq, dec, verificationSeq uint64, configSync bool) {
 	// If we delivered to the application proposal with sequence i,
-	// then we are expecting to be proposed a proposal with sequence i+1.
+	// then we are expecting to be proposed a proposal with sequence i+1,
+	// unless the node votes for i again after a restart (restartSequence).
 	c.collector.Start()
 	c.viewChanger.Start(view)
 	if configSync {

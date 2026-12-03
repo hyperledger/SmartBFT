@@ -117,14 +117,36 @@ func decisionsInView(prePrepare *protos.PrePrepare, metadata *protos.ViewMetadat
 // A proposal carried into a later view by a view change keeps the metadata of the view it was proposed in, so the
 // view comes from the pre-prepare, and the proposal doesn't count as a decision in that view.
 func (ps *PersistedState) LoadLastProposalView() (*protos.ViewMetadata, error) {
+	prePrepare, metadata, err := ps.lastPrePrepare()
+	if prePrepare == nil || err != nil {
+		return nil, err
+	}
+	metadata.DecisionsInView = decisionsInView(prePrepare, metadata)
+	metadata.ViewId = max(metadata.GetViewId(), prePrepare.GetView())
+	return metadata, nil
+}
+
+// CarriesDecision returns whether the latest proposal record (lastPrePrepare) is a pre-prepare of the given decision in
+// a later view than the one it was proposed in.
+func (ps *PersistedState) CarriesDecision(decision *protos.Proposal) (bool, error) {
+	prePrepare, metadata, err := ps.lastPrePrepare()
+	if prePrepare == nil || err != nil {
+		return false, err
+	}
+	return !countsInView(metadata, prePrepare.GetView()) && isLastDecision(decision, proposalFromProto(prePrepare.GetProposal())), nil
+}
+
+// lastPrePrepare returns the pre-prepare of the latest proposal record and the metadata of its proposal, or nil if
+// there is no proposal record, or a NewView or ViewChange record after it.
+func (ps *PersistedState) lastPrePrepare() (*protos.PrePrepare, *protos.ViewMetadata, error) {
 	for i := range slices.Backward(ps.Entries) {
 		persistedMessage := &protos.SavedMessage{}
 		if err := proto.Unmarshal(ps.Entries[i], persistedMessage); err != nil {
 			ps.Logger.Errorf("Failed unmarshaling entry %d from WAL: %v", i, err)
-			return nil, fmt.Errorf("failed unmarshaling entry %d from WAL: %w", i, err)
+			return nil, nil, fmt.Errorf("failed unmarshaling entry %d from WAL: %w", i, err)
 		}
 		if persistedMessage.GetNewView() != nil || persistedMessage.GetViewChange() != nil {
-			return nil, nil
+			return nil, nil, nil
 		}
 		proposed := persistedMessage.GetProposedRecord()
 		if proposed == nil {
@@ -134,18 +156,16 @@ func (ps *PersistedState) LoadLastProposalView() (*protos.ViewMetadata, error) {
 		}
 		prePrepare := proposed.GetPrePrepare()
 		if prePrepare == nil {
-			return nil, errors.New("proposed record has no pre-prepare")
+			return nil, nil, errors.New("proposed record has no pre-prepare")
 		}
 
 		metadata := &protos.ViewMetadata{}
 		if err := proto.Unmarshal(prePrepare.GetProposal().GetMetadata(), metadata); err != nil {
-			return nil, fmt.Errorf("failed unmarshaling proposal metadata: %w", err)
+			return nil, nil, fmt.Errorf("failed unmarshaling proposal metadata: %w", err)
 		}
-		metadata.DecisionsInView = decisionsInView(prePrepare, metadata)
-		metadata.ViewId = max(metadata.GetViewId(), prePrepare.GetView())
-		return metadata, nil
+		return prePrepare, metadata, nil
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
 func (ps *PersistedState) LoadViewChangeIfApplicable() (*protos.ViewChange, error) {
