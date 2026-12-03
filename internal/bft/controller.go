@@ -1013,11 +1013,14 @@ func (c *Controller) sync() (viewNum uint64, seq uint64, decisions uint64, carri
 		nothingNew = response.View <= controllerViewNum && latestDecisionViewNum < controllerViewNum && !advanced
 	}
 	// A view that votes for its carried proposal, which the node already decided, keeps running while the others are
-	// still at its sequence in this view: they may need its vote. It moves on once it decides it again (see decide).
-	if response != nil && response.View == controllerViewNum && response.Seq == c.startSeq && c.votesForDecidedCarried() &&
-		sameCarried(response.Carried, c.carried) {
-		c.Logger.Debugf("Node %d still votes for the carried proposal at sequence %d", c.ID, c.startSeq)
-		nothingNew = true
+	// still at its sequence in this view with that proposal: they may need its vote. Its last decision is then the
+	// carried proposal, so the synchronizer has nothing newer. Once the others moved on, or don't have the proposal
+	// there, the node moves on to the next sequence, since it can't decide the proposal there again.
+	if response != nil && response.View == controllerViewNum && c.votesForDecidedCarried() {
+		nothingNew = response.Seq == c.startSeq && sameCarried(response.Carried, c.carried)
+		if nothingNew {
+			c.Logger.Debugf("Node %d still votes for the carried proposal at sequence %d", c.ID, c.startSeq)
+		}
 	}
 	if nothingNew {
 		// Like every sync, it decides whether the in-flight proposal is stale.

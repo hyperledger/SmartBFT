@@ -6,6 +6,7 @@
 package bft
 
 import (
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -281,57 +282,63 @@ func TestDecidedProposalIsNotDeliveredAgain(t *testing.T) {
 }
 
 // TestCarriedViewKeepsVotingAfterASync makes sure that a view that votes for its carried proposal keeps running when a
-// sync brings that proposal as decided, while the others are still at its sequence in this view, which may need its
-// vote, and that the in flight data keeps the proposal, for the votes the view saves. Once the others moved on, the
-// sync moves the node on too, and the next sync drops the proposal from the in flight data.
+// sync brings that proposal as decided, or the node decided it before, while the others are still at its sequence in
+// this view, which may need its vote, and that the in flight data keeps the proposal, for the votes the view saves.
+// Once the others moved on, the sync moves the node on too, and the next sync drops the proposal from the in flight
+// data.
 func TestCarriedViewKeepsVotingAfterASync(t *testing.T) {
-	for _, test := range []struct {
-		description string
-		othersAt    uint64 // the sequence the others are at in view 6
-		keeps       bool
-	}{
-		{description: "the others still at its sequence", othersAt: 11, keeps: true},
-		{description: "the others at its sequence without the proposal", othersAt: 11},
-		{description: "the others moved on", othersAt: 12},
-	} {
-		t.Run(test.description, func(t *testing.T) {
-			// The node is in view 6 at sequence 11, after sequence 10, where it carries a proposal of view 5, which
-			// the synchronizer brings as decided.
-			fixture := newSyncFixture(t, 10, 6, 11, 5)
-			controller := fixture.controller
-			controller.Verifier = noopVerifier{}
-			decided := controller.Synchronizer.(*stubSynchronizer).response.Latest.Proposal
-			controller.startSeq, controller.carried = 11, &decided
-			controller.ViewSequences = &atomic.Value{}
-			controller.ViewSequences.Store(ViewSequence{ViewActive: true, ViewNum: 6, ProposalSeq: 11, Carried: &decided})
-			controller.currView = &View{Number: 6, abortChan: make(chan struct{})}
-			controller.InFlight.StoreProposal(decided)
-			comm := controller.Comm.(*stateRespondingComm)
-			comm.view, comm.seq = 6, test.othersAt
-			if test.keeps {
-				comm.carried = proposalToProto(decided) // the others still carry it
-			}
+	for _, decidedAlready := range []bool{false, true} {
+		for _, test := range []struct {
+			description string
+			othersAt    uint64 // the sequence the others are at in view 6
+			keeps       bool
+		}{
+			{description: "the others still at its sequence", othersAt: 11, keeps: true},
+			{description: "the others at its sequence without the proposal", othersAt: 11},
+			{description: "the others moved on", othersAt: 12},
+		} {
+			t.Run(fmt.Sprintf("%s, decided already: %v", test.description, decidedAlready), func(t *testing.T) {
+				// The node is in view 6 at sequence 11, after sequence 10, where it carries a proposal of view 5, which
+				// it decided already, or which the synchronizer brings as decided.
+				fixture := newSyncFixture(t, 10, 6, 11, 5)
+				controller := fixture.controller
+				controller.Verifier = noopVerifier{}
+				decided := controller.Synchronizer.(*stubSynchronizer).response.Latest.Proposal
+				controller.startSeq, controller.carried = 11, &decided
+				controller.ViewSequences = &atomic.Value{}
+				controller.ViewSequences.Store(ViewSequence{ViewActive: true, ViewNum: 6, ProposalSeq: 11, Carried: &decided})
+				controller.currView = &View{Number: 6, abortChan: make(chan struct{})}
+				controller.InFlight.StoreProposal(decided)
+				if decidedAlready {
+					controller.Checkpoint.Set(decided, nil)
+				}
+				comm := controller.Comm.(*stateRespondingComm)
+				comm.view, comm.seq = 6, test.othersAt
+				if test.keeps {
+					comm.carried = proposalToProto(decided) // the others still carry it
+				}
 
-			view, seq, _, _ := controller.sync()
-			if test.keeps {
-				require.Zero(t, view, "the sync moved the view that votes for the carried proposal")
-				require.Zero(t, seq)
-			} else {
-				require.Equal(t, uint64(6), view)
-				require.Equal(t, uint64(12), seq)
-			}
-			// the view still runs until the controller changes it
-			require.NotNil(t, controller.InFlight.InFlightProposal(), "the in flight data lost the proposal the view votes for")
-			if test.keeps {
-				return
-			}
+				view, seq, _, _ := controller.sync()
+				if test.keeps {
+					require.Zero(t, view, "the sync moved the view that votes for the carried proposal")
+					require.Zero(t, seq)
+				} else {
+					require.Equal(t, uint64(6), view)
+					require.Equal(t, uint64(12), seq)
+				}
+				// the view still runs until the controller changes it
+				require.NotNil(t, controller.InFlight.InFlightProposal(), "the in flight data lost the proposal the view votes for")
+				if test.keeps {
+					return
+				}
 
-			// once the view moved on, the next sync drops the proposal from the in flight data
-			controller.startSeq, controller.carried = 12, nil
-			controller.ViewSequences.Store(ViewSequence{ViewActive: true, ViewNum: 6, ProposalSeq: 12})
-			controller.sync()
-			require.Nil(t, controller.InFlight.InFlightProposal(), "the in flight data kept a proposal the node decided")
-		})
+				// once the view moved on, the next sync drops the proposal from the in flight data
+				controller.startSeq, controller.carried = 12, nil
+				controller.ViewSequences.Store(ViewSequence{ViewActive: true, ViewNum: 6, ProposalSeq: 12})
+				controller.sync()
+				require.Nil(t, controller.InFlight.InFlightProposal(), "the in flight data kept a proposal the node decided")
+			})
+		}
 	}
 }
 
