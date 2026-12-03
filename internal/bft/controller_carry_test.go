@@ -6,6 +6,7 @@
 package bft
 
 import (
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -168,23 +169,177 @@ func TestViewIsNotAbortedForARefusedCarriedProposal(t *testing.T) {
 	controller.changeView(2, 5, 0, carried)
 	require.True(t, controller.AbortViewAndHold(2, carried, nil))
 	controller.ReleaseViewWrite()
+
+	// a view that a sync already moved past the carried sequence isn't aborted to go back to it
+	controller.changeView(3, 6, 0, nil)
+	require.False(t, controller.AbortViewAndHold(3, carried, nil), "the view was aborted to go back to the carried sequence")
+	require.False(t, builder.views[len(builder.views)-1].Stopped())
 }
 
-// TestDecidedCarriedProposalIsNotCarriedAgain makes sure that the controller doesn't carry a proposal that it decided
-// since the view changer asked for it, as the decision of the view the view changer stopped. It starts the view after
-// that decision, and writes the new view record, which the view changer didn't write for a carried proposal.
-func TestDecidedCarriedProposalIsNotCarriedAgain(t *testing.T) {
-	controller, builder := newCarryingController(t)
-	state := &StateRecorder{}
-	controller.State = state
+// TestDecidedCarriedProposal makes sure that the controller carries a proposal that it already decided, so that the view
+// votes for it, and that it doesn't carry one that it decided past, or decided another proposal at its sequence, since
+// the view changer asked for it, as the decisions of the view the view changer stopped: then it starts the view after
+// them, and writes the new view record, which the view changer didn't write for a carried proposal.
+func TestDecidedCarriedProposal(t *testing.T) {
 	carried := newCarriedProposal(5, 1)
-	controller.Checkpoint.Set(*carried, nil)
+	for _, test := range []struct {
+		description string
+		decided     *types.Proposal
+		startsWith  *types.Proposal
+		startSeq    uint64
+		newView     *protos.ViewMetadata
+	}{
+		{description: "decided it", decided: carried, startsWith: carried, startSeq: 5},
+		{
+			description: "decided another proposal", decided: newCarriedProposal(5, 2), startSeq: 6,
+			newView: &protos.ViewMetadata{ViewId: 1, LatestSequence: 5},
+		},
+		{
+			description: "decided past it", decided: newCarriedProposal(6, 2), startSeq: 7,
+			newView: &protos.ViewMetadata{ViewId: 1, LatestSequence: 6},
+		},
+	} {
+		t.Run(test.description, func(t *testing.T) {
+			controller, builder := newCarryingController(t)
+			state := &StateRecorder{}
+			controller.State = state
+			controller.Checkpoint.Set(*test.decided, nil)
 
-	controller.changeView(1, 5, 0, carried)
-	require.Equal(t, []*types.Proposal{nil}, builder.carriedProposals())
-	require.Equal(t, uint64(6), builder.views[0].ProposalSequence)
-	require.Len(t, state.SavedMessages, 1)
-	require.True(t, proto.Equal(&protos.ViewMetadata{ViewId: 1, LatestSequence: 5}, state.SavedMessages[0].GetNewView()))
+			controller.changeView(1, 5, 0, carried)
+			require.Equal(t, []*types.Proposal{test.startsWith}, builder.carriedProposals())
+			require.Equal(t, test.startSeq, builder.views[0].ProposalSequence)
+			if test.newView == nil {
+				require.Empty(t, state.SavedMessages)
+				return
+			}
+			require.Len(t, state.SavedMessages, 1)
+			require.True(t, proto.Equal(test.newView, state.SavedMessages[0].GetNewView()))
+		})
+	}
+
+	// A view that votes for the carried proposal keeps it while it is at its sequence, also after it decided it: it
+	// keeps running, and when it stopped, it starts there again with it.
+	t.Run("decided it, in the view at it", func(t *testing.T) {
+		controller, builder := newCarryingController(t)
+		controller.State = &StateRecorder{}
+		controller.Checkpoint.Set(*carried, nil)
+		controller.changeView(1, 5, 0, carried)
+		controller.changeView(1, 5, 0, carried)
+		require.Equal(t, []*types.Proposal{carried}, builder.carriedProposals(), "the view was restarted")
+		builder.views[0].Abort()
+		controller.changeView(1, 5, 0, carried)
+		require.Equal(t, []*types.Proposal{carried, carried}, builder.carriedProposals(), "the view lost the carried proposal")
+		require.Equal(t, uint64(5), builder.views[1].ProposalSequence)
+	})
+
+	// A decided carried proposal for the view the controller is already in, past it, after a sync, doesn't move the
+	// view back, also when the view stopped.
+	t.Run("decided it, in a view past it", func(t *testing.T) {
+		controller, builder := newCarryingController(t)
+		controller.State = &StateRecorder{}
+		controller.Checkpoint.Set(*carried, nil)
+		controller.changeView(1, 6, 0, nil) // a sync moved the node to view 1 after the decision
+		builder.views[0].Abort()
+		controller.changeView(1, 5, 0, carried)
+		require.Equal(t, []*types.Proposal{nil, nil}, builder.carriedProposals(), "the view was moved back")
+		require.Equal(t, uint64(6), builder.views[1].ProposalSequence)
+	})
+}
+
+// TestDecidedProposalIsNotDeliveredAgain makes sure that the controller doesn't deliver a decision it already has, as a
+// node does that votes again in a later view for a proposal it decided in an earlier one, and that the decision doesn't
+// count in the later view, so the leader doesn't rotate. Other decisions are delivered as before.
+func TestDecidedProposalIsNotDeliveredAgain(t *testing.T) {
+	view := &View{Number: 2, LeaderID: 3, abortChan: make(chan struct{})}
+	controller := newRotatingController(t, view)
+	var delivered int
+	controller.Deliver = applicationFunc(func(types.Proposal, []types.Signature) types.Reconfig {
+		delivered++
+		return types.Reconfig{}
+	})
+
+	pool := &removingPool{}
+	controller.RequestPool = pool
+
+	decided := decisionInView(t, view, 1, 5)
+	decided.requests = []types.RequestInfo{{ID: "1", ClientID: "alice"}}
+	controller.Checkpoint.Set(decided.proposal, nil)
+	controller.decide(decided)
+	require.Zero(t, delivered, "the decision was delivered again")
+	require.True(t, isClosed(decided.delivered), "Decide waits for a delivery that doesn't happen")
+	require.Equal(t, decided.requests, pool.removed, "a sync that brought the decision didn't remove its requests")
+	require.Zero(t, controller.getCurrentDecisionsInView(), "the decision counted in the view")
+	require.Equal(t, uint64(3), controller.leaderID(), "the leader rotated")
+	require.Len(t, controller.leaderToken, 1)
+
+	controller.decide(decisionInView(t, view, 1, 6))
+	require.Equal(t, 1, delivered, "a new decision was not delivered")
+
+	// a decision behind the checkpoint goes to Deliver, which in a node syncs for it (MutuallyExclusiveDeliver)
+	controller.Checkpoint.Set(decisionInView(t, view, 1, 8).proposal, nil)
+	controller.decide(decisionInView(t, view, 1, 7))
+	require.Equal(t, 2, delivered, "a decision behind the checkpoint wasn't passed to Deliver")
+}
+
+// TestCarriedViewKeepsVotingAfterASync makes sure that a view that votes for its carried proposal keeps running when a
+// sync brings that proposal as decided, or the node decided it before, while the others are still at its sequence in
+// this view, which may need its vote, and that the in flight data keeps the proposal, for the votes the view saves.
+// Once the others moved on, the sync moves the node on too, and the next sync drops the proposal from the in flight
+// data.
+func TestCarriedViewKeepsVotingAfterASync(t *testing.T) {
+	for _, decidedAlready := range []bool{false, true} {
+		for _, test := range []struct {
+			description string
+			othersAt    uint64 // the sequence the others are at in view 6
+			keeps       bool
+		}{
+			{description: "the others still at its sequence", othersAt: 11, keeps: true},
+			{description: "the others at its sequence without the proposal", othersAt: 11},
+			{description: "the others moved on", othersAt: 12},
+		} {
+			t.Run(fmt.Sprintf("%s, decided already: %v", test.description, decidedAlready), func(t *testing.T) {
+				// The node is in view 6 at sequence 11, after sequence 10, where it carries a proposal of view 5, which
+				// it decided already, or which the synchronizer brings as decided.
+				fixture := newSyncFixture(t, 10, 6, 11, 5)
+				controller := fixture.controller
+				controller.Verifier = noopVerifier{}
+				decided := controller.Synchronizer.(*stubSynchronizer).response.Latest.Proposal
+				controller.startSeq, controller.carried = 11, &decided
+				controller.ViewSequences = &atomic.Value{}
+				controller.ViewSequences.Store(ViewSequence{ViewActive: true, ViewNum: 6, ProposalSeq: 11, Carried: &decided})
+				controller.currView = &View{Number: 6, abortChan: make(chan struct{})}
+				controller.InFlight.StoreProposal(decided)
+				if decidedAlready {
+					controller.Checkpoint.Set(decided, nil)
+				}
+				comm := controller.Comm.(*stateRespondingComm)
+				comm.view, comm.seq = 6, test.othersAt
+				if test.keeps {
+					comm.carried = proposalToProto(decided) // the others still carry it
+				}
+
+				view, seq, _, _ := controller.sync()
+				if test.keeps {
+					require.Zero(t, view, "the sync moved the view that votes for the carried proposal")
+					require.Zero(t, seq)
+				} else {
+					require.Equal(t, uint64(6), view)
+					require.Equal(t, uint64(12), seq)
+				}
+				// the view still runs until the controller changes it
+				require.NotNil(t, controller.InFlight.InFlightProposal(), "the in flight data lost the proposal the view votes for")
+				if test.keeps {
+					return
+				}
+
+				// once the view moved on, the next sync drops the proposal from the in flight data
+				controller.startSeq, controller.carried = 12, nil
+				controller.ViewSequences.Store(ViewSequence{ViewActive: true, ViewNum: 6, ProposalSeq: 12})
+				controller.sync()
+				require.Nil(t, controller.InFlight.InFlightProposal(), "the in flight data kept a proposal the node decided")
+			})
+		}
+	}
 }
 
 // openingBatcher is a batcher that is closed and opened again.

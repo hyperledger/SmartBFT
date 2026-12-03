@@ -641,9 +641,16 @@ func (v *View) verifyProposal(proposal types.Proposal, prevCommits []*protos.Sig
 // proposal keeps the metadata of the view it was proposed in, which can't be a later one, and has no previous commit
 // signatures, so the checks of verifyProposal that depend on them don't apply.
 func (v *View) verifyCarriedProposal(proposal types.Proposal, md *protos.ViewMetadata) ([]types.RequestInfo, error) {
-	requests, err := v.Verifier.VerifyProposal(proposal)
-	if err != nil {
-		return nil, err
+	// A node that already decided the carried proposal verified it then, and the application may not accept it again, for
+	// example because it already appended it. The node votes for it, but doesn't deliver it again (Controller.decide).
+	var requests []types.RequestInfo
+	if decided, _ := v.RetrieveCheckpoint(); isLastDecision(decided, proposal) {
+		requests = v.Verifier.RequestsFromProposal(proposal)
+	} else {
+		var err error
+		if requests, err = v.Verifier.VerifyProposal(proposal); err != nil {
+			return nil, err
+		}
 	}
 
 	if md.GetViewId() > v.Number {

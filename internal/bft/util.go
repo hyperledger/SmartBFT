@@ -415,6 +415,11 @@ func (pm *ProposalMaker) NewProposer(leader, proposalSequence, viewNum, decision
 	return view, view.Phase, startsWith
 }
 
+// isLastDecision returns whether the proposal is the given last decision, which a node at genesis has none of.
+func isLastDecision(lastDecision *protos.Proposal, proposal types.Proposal) bool {
+	return lastDecision.GetMetadata() != nil && sameProposal(proposalFromProto(lastDecision), proposal)
+}
+
 // carriedFor returns whether the carried proposal is for the given sequence.
 func carriedFor(carried *types.Proposal, seq uint64) bool {
 	carriedSeq, ok := carriedSequence(carried)

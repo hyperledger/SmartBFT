@@ -21,7 +21,7 @@ import (
 // next view deliver the same proposal as a node that decided it in the view it was proposed in, with no faulty node.
 // Node 3 gets the commits of view 0 and decides the proposal there, and the others don't. The view changes, and the
 // view data of node 3 doesn't reach node 2, the next leader, so nodes 1, 2 and 4 carry the proposal into view 1 and
-// decide it there, while node 3 starts view 1 at the next sequence.
+// decide it there, and node 3, which decided it, votes for it there too.
 func TestCarriedProposalIsTheOneDecidedInTheEarlierView(t *testing.T) {
 	t.Parallel()
 	network := NewNetwork()
