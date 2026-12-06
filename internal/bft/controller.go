@@ -339,8 +339,17 @@ func (c *Controller) OnHeartbeatTimeout(view uint64, leaderID uint64) {
 		return
 	}
 
+	// The heartbeat monitor learns of a new view only after the controller moved to it, so the timeout can be of the
+	// view the controller left, whose leader can also lead the new one. The view is checked last, and the complaint is
+	// about the view of the timeout. The controller can still move to another view in between. The view changer then
+	// ignores the complaint, unless a sync moved the controller and the view changer doesn't know of it yet.
+	if currentView := c.getCurrentViewNumber(); view != currentView {
+		c.Logger.Debugf("Heartbeat timeout expired in view %d, but the current view is %d; ignoring", view, currentView)
+		return
+	}
+
 	c.Logger.Warnf("Heartbeat timeout expired, complaining about leader: %d", leaderID)
-	c.FailureDetector.Complain(c.getCurrentViewNumber(), true)
+	c.FailureDetector.Complain(view, true)
 }
 
 // ProcessMessages dispatches the incoming message to the required component
