@@ -1800,6 +1800,11 @@ func TestHeartbeatTimeoutOfAnotherView(t *testing.T) {
 	fd.AssertNotCalled(t, "Complain", mock.Anything, mock.Anything)
 
 	controller.OnHeartbeatTimeout(4, 1)
+	select {
+	case <-inView8:
+	default:
+		t.Fatal("the controller didn't move to view 8 before it complained")
+	}
 	fd.AssertCalled(t, "Complain", uint64(4), true)
 	fd.AssertNumberOfCalls(t, "Complain", 1)
 }

@@ -137,6 +137,48 @@ func TestStartViewChange(t *testing.T) {
 	controller.AssertNumberOfCalls(t, "AbortView", 1)
 }
 
+// TestStartViewChangeOfAnOldView makes sure that the view changer ignores a complaint about a view before its own, such
+// as a heartbeat timeout of a view the node left.
+func TestStartViewChangeOfAnOldView(t *testing.T) {
+	comm := &mocks.CommMock{}
+	reqTimer := &mocks.RequestsTimer{}
+	controller := &mocks.ViewController{}
+	basicLog, err := zap.NewDevelopment()
+	require.NoError(t, err)
+	ignored := make(chan struct{})
+	var ignoredOnce sync.Once
+	log := basicLog.WithOptions(zap.Hooks(func(entry zapcore.Entry) error {
+		if strings.Contains(entry.Message, "has a view change request with an old view 2") {
+			ignoredOnce.Do(func() { close(ignored) })
+		}
+		return nil
+	})).Sugar()
+
+	vc := &bft.ViewChanger{
+		N:             4,
+		NodesList:     []uint64{0, 1, 2, 3},
+		Comm:          comm,
+		RequestsTimer: reqTimer,
+		Ticker:        make(chan time.Time),
+		Logger:        log,
+		Controller:    controller,
+		InMsqQSize:    100,
+	}
+
+	vc.Start(4)
+	vc.StartViewChange(2, true)
+	select {
+	case <-ignored:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the view changer didn't handle the complaint")
+	}
+	vc.Stop()
+
+	comm.AssertNotCalled(t, "BroadcastConsensus", mock.Anything)
+	reqTimer.AssertNotCalled(t, "StopTimers")
+	controller.AssertNotCalled(t, "AbortView", mock.Anything, mock.Anything)
+}
+
 // viewChangeTest is a view changer of node 0 in a cluster of n nodes, with the mocks a view change uses.
 type viewChangeTest struct {
 	vc            *bft.ViewChanger

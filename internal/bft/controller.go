@@ -327,18 +327,10 @@ func (c *Controller) OnAutoRemoveTimeout(requestInfo types.RequestInfo) {
 func (c *Controller) OnHeartbeatTimeout(view uint64, leaderID uint64) {
 	c.Logger.Debugf("Heartbeat timeout expired, reported-view: %d, reported-leader: %d", view, leaderID)
 
-	// The heartbeat monitor learns of a new view only after the controller moved to it, so the timeout can be of the
-	// view the controller left, whose leader can also lead the new one.
-	currentView := c.getCurrentViewNumber()
-	if view != currentView {
-		c.Logger.Debugf("Heartbeat timeout expired in view %d, but the current view is %d; ignoring", view, currentView)
-		return
-	}
-
 	iAm, currentLeaderID := c.iAmTheLeader()
 	if iAm {
 		c.Logger.Debugf("Heartbeat timeout expired, this node is the leader, nothing to do; current-view: %d, current-leader: %d",
-			currentView, currentLeaderID)
+			c.getCurrentViewNumber(), currentLeaderID)
 		return
 	}
 
@@ -347,7 +339,15 @@ func (c *Controller) OnHeartbeatTimeout(view uint64, leaderID uint64) {
 		return
 	}
 
-	// The complaint is about the view of the timeout, not a view the controller moved to since the check.
+	// The heartbeat monitor learns of a new view only after the controller moved to it, so the timeout can be of the
+	// view the controller left, whose leader can also lead the new one. The view is checked last, and the complaint is
+	// about the view of the timeout. The controller can still move to another view in between. The view changer then
+	// ignores the complaint, unless a sync moved the controller and the view changer doesn't know of it yet.
+	if currentView := c.getCurrentViewNumber(); view != currentView {
+		c.Logger.Debugf("Heartbeat timeout expired in view %d, but the current view is %d; ignoring", view, currentView)
+		return
+	}
+
 	c.Logger.Warnf("Heartbeat timeout expired, complaining about leader: %d", leaderID)
 	c.FailureDetector.Complain(view, true)
 }
