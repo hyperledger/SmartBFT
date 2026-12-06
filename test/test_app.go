@@ -481,6 +481,8 @@ func newNode(id uint64, network *Network, testName string, testDir string, rotat
 		if app.Consensus != nil {
 			config.DecisionsPerLeader = app.Consensus.Config.DecisionsPerLeader
 			config.LeaderRotation = app.Consensus.Config.LeaderRotation
+			config.LeaderHeartbeatTimeout = app.Consensus.Config.LeaderHeartbeatTimeout
+			config.LeaderHeartbeatCount = app.Consensus.Config.LeaderHeartbeatCount
 		}
 
 		c := &consensus.Consensus{

@@ -1224,7 +1224,8 @@ func (c *Controller) syncOnStart(startViewNumber uint64, startProposalSequence u
 		decisions = syncDecsions
 	}
 	// The carried proposal is for the view and sequence sync returned, so the view starts with it only if it is that one.
-	// It is, since sync returns at least the sequence after the checkpoint, which is where Start starts.
+	// It is whenever sync finds something new: it then returns at least the sequence after the checkpoint. Start starts
+	// there, or at the checkpoint's sequence to vote for the decided carried proposal again.
 	if viewNum == syncView && seq == syncSeq {
 		carried = syncCarried
 	}

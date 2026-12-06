@@ -272,11 +272,12 @@ func TestSetViewAndSeqWithACarriedProposal(t *testing.T) {
 			view, seq, dec, _ := consensus.setViewAndSeq(test.view, test.seq, test.decisions)
 			require.Equal(t, uint64(6), view)
 			require.Equal(t, test.seq, seq)
-			restartSeq := seq
 			if test.restartsAtIt {
-				restartSeq--
+				require.Equal(t, seq-1, consensus.restartSequence(seq))
+				require.Equal(t, seq-1, consensus.restartSequence(seq+1), "the node doesn't restart at its decision")
+			} else {
+				require.Equal(t, seq, consensus.restartSequence(seq))
 			}
-			require.Equal(t, restartSeq, consensus.restartSequence(seq))
 			require.Equal(t, test.expectedDecisions, dec)
 		})
 	}
