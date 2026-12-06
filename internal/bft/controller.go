@@ -327,10 +327,18 @@ func (c *Controller) OnAutoRemoveTimeout(requestInfo types.RequestInfo) {
 func (c *Controller) OnHeartbeatTimeout(view uint64, leaderID uint64) {
 	c.Logger.Debugf("Heartbeat timeout expired, reported-view: %d, reported-leader: %d", view, leaderID)
 
+	// The heartbeat monitor learns of a new view only after the controller moved to it, so the timeout can be of the
+	// view the controller left, whose leader can also lead the new one.
+	currentView := c.getCurrentViewNumber()
+	if view != currentView {
+		c.Logger.Debugf("Heartbeat timeout expired in view %d, but the current view is %d; ignoring", view, currentView)
+		return
+	}
+
 	iAm, currentLeaderID := c.iAmTheLeader()
 	if iAm {
 		c.Logger.Debugf("Heartbeat timeout expired, this node is the leader, nothing to do; current-view: %d, current-leader: %d",
-			c.getCurrentViewNumber(), currentLeaderID)
+			currentView, currentLeaderID)
 		return
 	}
 
@@ -339,8 +347,9 @@ func (c *Controller) OnHeartbeatTimeout(view uint64, leaderID uint64) {
 		return
 	}
 
+	// The complaint is about the view of the timeout, not a view the controller moved to since the check.
 	c.Logger.Warnf("Heartbeat timeout expired, complaining about leader: %d", leaderID)
-	c.FailureDetector.Complain(c.getCurrentViewNumber(), true)
+	c.FailureDetector.Complain(view, true)
 }
 
 // ProcessMessages dispatches the incoming message to the required component

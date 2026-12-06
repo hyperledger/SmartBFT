@@ -1742,3 +1742,45 @@ func TestControllerMessageVersion(t *testing.T) {
 		require.Equal(t, int32(1), unversioned.Load(), "a sender without a version gets its own warning")
 	})
 }
+
+// TestHeartbeatTimeoutOfAnotherView makes sure that the controller ignores a heartbeat timeout of a view it left, and
+// complains about the current one. Node 1 leads both view 0 and view 4 of four nodes, so the leader check alone doesn't
+// tell them apart.
+func TestHeartbeatTimeoutOfAnotherView(t *testing.T) {
+	batcher := &mocks.Batcher{}
+	batcher.On("Close")
+	pool := &mocks.RequestPool{}
+	pool.On("Close")
+	leaderMon := &mocks.LeaderMonitor{}
+	leaderMon.On("ChangeRole", mock.Anything, mock.Anything, mock.Anything)
+	leaderMon.On("Close")
+	verifier := &mocks.VerifierMock{}
+	verifier.On("VerificationSequence").Return(uint64(1))
+	fd := &mocks.FailureDetector{}
+	fd.On("Complain", uint64(4), true)
+
+	startedWG := sync.WaitGroup{}
+	startedWG.Add(1)
+	controller := &bft.Controller{
+		Checkpoint:      &types.Checkpoint{},
+		Batcher:         batcher,
+		RequestPool:     pool,
+		LeaderMonitor:   leaderMon,
+		FailureDetector: fd,
+		ID:              2,
+		N:               4,
+		NodesList:       []uint64{1, 2, 3, 4},
+		Logger:          zap.NewNop().Sugar(),
+		Verifier:        verifier,
+		StartedWG:       &startedWG,
+	}
+	configureProposerBuilder(controller)
+	controller.Start(4, 1, 0, 1, false)
+	defer controller.Stop()
+
+	controller.OnHeartbeatTimeout(0, 1)
+	fd.AssertNotCalled(t, "Complain", mock.Anything, mock.Anything)
+
+	controller.OnHeartbeatTimeout(4, 1)
+	fd.AssertNumberOfCalls(t, "Complain", 1)
+}
