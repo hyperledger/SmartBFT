@@ -1253,6 +1253,12 @@ func (c *Controller) Start(startViewNumber uint64, startProposalSequence uint64,
 	c.currViewNumber = startViewNumber
 	c.currDecisionsInView = startDecisionsInView
 	c.startView(startProposalSequence, carried)
+	// A view restored with a carried proposal that the node already decided votes for it again, but the others may have
+	// moved on, and then a leader, which doesn't sync on heartbeats, would wait there. A sync moves it on in that case
+	// (see sync). It doesn't close the batcher, as Sync does for a leader, since the view may keep running.
+	if c.carried != nil && c.decided(c.carried) {
+		c.grabSyncToken()
+	}
 
 	go func() {
 		defer c.controllerDone.Done()

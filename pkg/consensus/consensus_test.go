@@ -122,7 +122,8 @@ func TestSetViewAndSeqUsesTheTrailingProposalView(t *testing.T) {
 // TestSetViewAndSeqWithACarriedProposal makes sure that a node restarts in the view a proposal was carried into, which
 // keeps the metadata of the view it was proposed in, whether the proposal is still in flight or already decided. The
 // proposal doesn't count as a decision in that view, so the node restarts with none, but the next proposal of that
-// view counts.
+// view counts. A node whose last record is the decided proposal, carried into that view, restarts at its sequence, so
+// that it votes for it there again.
 func TestSetViewAndSeqWithACarriedProposal(t *testing.T) {
 	logger := zap.NewNop().Sugar()
 	// proposed at sequence 11 in view 5, after 5 decisions in it, and carried into view 6
@@ -177,11 +178,15 @@ func TestSetViewAndSeqWithACarriedProposal(t *testing.T) {
 		},
 	}
 
+	carriedProposal := carried.GetProposedRecord().GetPrePrepare().GetProposal()
+
 	for _, test := range []struct {
 		description       string
 		WALContent        []*smartbftprotos.SavedMessage
 		view, seq         uint64 // of the last decision of the application
 		decisions         uint64
+		lastDecision      *smartbftprotos.Proposal // if it is the carried proposal
+		restartsAtIt      bool                     // the node restarts at the sequence of its last decision
 		expectedDecisions uint64
 	}{
 		{
@@ -198,6 +203,18 @@ func TestSetViewAndSeqWithACarriedProposal(t *testing.T) {
 			view:              5,
 			seq:               11,
 			decisions:         5,
+			lastDecision:      carriedProposal,
+			restartsAtIt:      true,
+			expectedDecisions: 0,
+		},
+		{
+			description:       "decided, with only the pre-prepare in the view",
+			WALContent:        []*smartbftprotos.SavedMessage{carried},
+			view:              5,
+			seq:               11,
+			decisions:         5,
+			lastDecision:      carriedProposal,
+			restartsAtIt:      true,
 			expectedDecisions: 0,
 		},
 		{
@@ -206,6 +223,8 @@ func TestSetViewAndSeqWithACarriedProposal(t *testing.T) {
 			view:              5,
 			seq:               11,
 			decisions:         5,
+			lastDecision:      carriedProposal,
+			restartsAtIt:      true,
 			expectedDecisions: 0,
 		},
 		{
@@ -222,6 +241,7 @@ func TestSetViewAndSeqWithACarriedProposal(t *testing.T) {
 			view:              5,
 			seq:               11,
 			decisions:         5,
+			lastDecision:      carriedProposal,
 			expectedDecisions: 0,
 		},
 		{
@@ -239,13 +259,24 @@ func TestSetViewAndSeqWithACarriedProposal(t *testing.T) {
 				entries = append(entries, algorithm.MarshalOrPanic(record))
 			}
 			consensus := &Consensus{
-				Logger: logger,
-				state:  &algorithm.PersistedState{Entries: entries, Logger: logger},
+				Logger:     logger,
+				state:      &algorithm.PersistedState{Entries: entries, Logger: logger},
+				checkpoint: &types.Checkpoint{},
 			}
+			consensus.checkpoint.Set(types.Proposal{
+				Header:   test.lastDecision.GetHeader(),
+				Payload:  test.lastDecision.GetPayload(),
+				Metadata: test.lastDecision.GetMetadata(),
+			}, nil)
 
 			view, seq, dec, _ := consensus.setViewAndSeq(test.view, test.seq, test.decisions)
 			require.Equal(t, uint64(6), view)
 			require.Equal(t, test.seq, seq)
+			restartSeq := seq
+			if test.restartsAtIt {
+				restartSeq--
+			}
+			require.Equal(t, restartSeq, consensus.restartSequence(seq))
 			require.Equal(t, test.expectedDecisions, dec)
 		})
 	}

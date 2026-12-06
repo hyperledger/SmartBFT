@@ -550,6 +550,41 @@ func (w *recordingWAL) Append(entry []byte, truncateTo bool) error {
 	return nil
 }
 
+// TestCarriesDecision makes sure that the state tells when its latest proposal record is the pre-prepare of the node's
+// last decision in a later view than the one the decision was proposed in, which a node writes when it carries the
+// decision into that view to vote for it there, and only then.
+func TestCarriesDecision(t *testing.T) {
+	metadata := &protos.ViewMetadata{ViewId: 5, LatestSequence: 11}
+	carried := newProposalRecord(11, 6, metadata)
+	decision := carried.GetProposedRecord().GetPrePrepare().GetProposal()
+	another := newProposalRecord(11, 6, &protos.ViewMetadata{ViewId: 4, LatestSequence: 11})
+
+	for _, testCase := range []struct {
+		description string
+		WALContent  []*protos.SavedMessage
+		carries     bool
+	}{
+		{description: "empty"},
+		{description: "the decision, carried", WALContent: []*protos.SavedMessage{carried}, carries: true},
+		{description: "the decision, carried and prepared", WALContent: []*protos.SavedMessage{carried, newCommitRecord(11, 6)}, carries: true},
+		{description: "the decision, in the view it was proposed in", WALContent: []*protos.SavedMessage{newProposalRecord(11, 5, metadata)}},
+		{description: "another proposal, carried", WALContent: []*protos.SavedMessage{another}},
+		{description: "a new view record after the decision", WALContent: []*protos.SavedMessage{carried, newViewRecord(7, 11)}},
+	} {
+		t.Run(testCase.description, func(t *testing.T) {
+			entries := make([][]byte, 0, len(testCase.WALContent))
+			for _, record := range testCase.WALContent {
+				entries = append(entries, bft.MarshalOrPanic(record))
+			}
+			state := &bft.PersistedState{Entries: entries, Logger: zap.NewNop().Sugar()}
+
+			carries, err := state.CarriesDecision(decision)
+			require.NoError(t, err)
+			require.Equal(t, testCase.carries, carries)
+		})
+	}
+}
+
 func newViewRecord(viewID, latestSequence uint64) *protos.SavedMessage {
 	return &protos.SavedMessage{
 		Content: &protos.SavedMessage_NewView{
