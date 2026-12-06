@@ -1744,20 +1744,24 @@ func TestControllerMessageVersion(t *testing.T) {
 }
 
 // TestHeartbeatTimeoutOfAnotherView makes sure that the controller ignores a heartbeat timeout of a view it left, and
-// complains about the current one. Node 1 leads both view 0 and view 4 of four nodes, so the leader check alone doesn't
-// tell them apart.
+// complains about the view of the timeout, also if the controller moves to another view before it complains. Node 1
+// leads views 0, 4 and 8 of four nodes, so the leader check alone doesn't tell them apart.
 func TestHeartbeatTimeoutOfAnotherView(t *testing.T) {
+	basicLog, err := zap.NewDevelopment()
+	require.NoError(t, err)
 	batcher := &mocks.Batcher{}
 	batcher.On("Close")
 	pool := &mocks.RequestPool{}
 	pool.On("Close")
+	inView8 := make(chan struct{})
 	leaderMon := &mocks.LeaderMonitor{}
+	leaderMon.On("ChangeRole", mock.Anything, uint64(8), mock.Anything).Run(func(mock.Arguments) { close(inView8) })
 	leaderMon.On("ChangeRole", mock.Anything, mock.Anything, mock.Anything)
 	leaderMon.On("Close")
 	verifier := &mocks.VerifierMock{}
 	verifier.On("VerificationSequence").Return(uint64(1))
 	fd := &mocks.FailureDetector{}
-	fd.On("Complain", uint64(4), true)
+	fd.On("Complain", mock.Anything, true)
 
 	startedWG := sync.WaitGroup{}
 	startedWG.Add(1)
@@ -1770,10 +1774,24 @@ func TestHeartbeatTimeoutOfAnotherView(t *testing.T) {
 		ID:              2,
 		N:               4,
 		NodesList:       []uint64{1, 2, 3, 4},
-		Logger:          zap.NewNop().Sugar(),
 		Verifier:        verifier,
 		StartedWG:       &startedWG,
 	}
+	// The controller moves to view 8 after it checked the view of the timeout, and before it complains.
+	var moved sync.Once
+	controller.Logger = basicLog.WithOptions(zap.Hooks(func(entry zapcore.Entry) error {
+		if strings.Contains(entry.Message, "complaining about leader") {
+			moved.Do(func() {
+				controller.ViewChanged(8, 1, nil)
+				select {
+				case <-inView8:
+				case <-time.After(10 * time.Second):
+					t.Error("the controller didn't move to view 8")
+				}
+			})
+		}
+		return nil
+	})).Sugar()
 	configureProposerBuilder(controller)
 	controller.Start(4, 1, 0, 1, false)
 	defer controller.Stop()
@@ -1782,5 +1800,6 @@ func TestHeartbeatTimeoutOfAnotherView(t *testing.T) {
 	fd.AssertNotCalled(t, "Complain", mock.Anything, mock.Anything)
 
 	controller.OnHeartbeatTimeout(4, 1)
+	fd.AssertCalled(t, "Complain", uint64(4), true)
 	fd.AssertNumberOfCalls(t, "Complain", 1)
 }
