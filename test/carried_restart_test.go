@@ -33,9 +33,9 @@ func TestRestartDecidedCarriedProposalKeepsVote(t *testing.T) {
 	numberOfNodes := 4
 	nodes := make([]*App, 0, numberOfNodes)
 	var carried sync.WaitGroup
-	carried.Add(3) // nodes 1, 2 and 4 start view 1 with the carried proposal
-	var prepared sync.WaitGroup
-	prepared.Add(1) // node 3 prepares the carried proposal in view 1
+	carried.Add(3)                  // nodes 1, 2 and 4 start view 1 with the carried proposal
+	prepared := make(chan struct{}) // node 3 prepares the carried proposal in view 1
+	var preparedOnce sync.Once
 	var inView1, restarted atomic.Bool
 
 	for i := 1; i <= numberOfNodes; i++ {
@@ -45,7 +45,7 @@ func TestRestartDecidedCarriedProposalKeepsVote(t *testing.T) {
 		nodes = append(nodes, n)
 
 		id := n.ID
-		var carriedOnce, preparedOnce sync.Once
+		var carriedOnce sync.Once
 		n.Consensus.Logger = n.logger.Desugar().WithOptions(zap.Hooks(func(entry zapcore.Entry) error {
 			switch {
 			case strings.Contains(entry.Message, "starts view 1 at sequence 1 with a carried proposal"):
@@ -55,7 +55,7 @@ func TestRestartDecidedCarriedProposalKeepsVote(t *testing.T) {
 					carriedOnce.Do(carried.Done)
 				}
 			case strings.Contains(entry.Message, "Processed prepares for proposal with seq 1") && id == 3 && inView1.Load():
-				preparedOnce.Do(prepared.Done)
+				preparedOnce.Do(func() { close(prepared) })
 			}
 			return nil
 		})).Sugar()
@@ -83,8 +83,13 @@ func TestRestartDecidedCarriedProposalKeepsVote(t *testing.T) {
 	nodes[0].Submit(Request{ID: "1", ClientID: "alice"})
 	decidedInView0 := delivered(t, nodes[2])
 
-	carried.Wait()
-	prepared.Wait()
+	allCarried := make(chan struct{})
+	go func() {
+		carried.Wait()
+		close(allCarried)
+	}()
+	waitForSignal(t, allCarried, "nodes 1, 2 and 4 to start view 1 with the carried proposal")
+	waitForSignal(t, prepared, "node 3 to prepare the carried proposal in view 1")
 
 	nodes[2].ConnectTo(2)
 

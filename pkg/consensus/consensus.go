@@ -585,10 +585,10 @@ func (c *Consensus) setViewAndSeq(view, seq, dec uint64) (newView, newSeq, newDe
 	return newView, newSeq, newDec, restore
 }
 
-// restartSequence returns the sequence before the one the node restarts at, given the one setViewAndSeq returned. If the
-// last record is the node's last decision, carried into a later view, the node restarts at that decision's sequence, so
-// that the view restores the proposal and votes for it again (see Controller.Start). Only Start calls it: the write
-// ahead log content that a reconfiguration has is from the start.
+// restartSequence returns the sequence before the one the node restarts at. That is the given one, which setViewAndSeq
+// returned, unless the last record is the node's last decision, carried into a later view. The node then restarts at
+// that decision's sequence, so that the view restores the proposal and votes for it again (see Controller.Start). Only
+// Start calls it: the write ahead log content that a reconfiguration has is from the start.
 func (c *Consensus) restartSequence(seq uint64) uint64 {
 	lastDecision, _ := c.checkpoint.Get()
 	carriesDecision, err := c.state.CarriesDecision(lastDecision)
@@ -598,8 +598,12 @@ func (c *Consensus) restartSequence(seq uint64) uint64 {
 	if !carriesDecision {
 		return seq
 	}
-	c.Logger.Debugf("Restarting at sequence %d, which the node decided and carried into a later view", seq)
-	return seq - 1
+	md := &protos.ViewMetadata{}
+	if err := proto.Unmarshal(lastDecision.GetMetadata(), md); err != nil {
+		c.Logger.Panicf("Couldn't unmarshal the checkpoint metadata, error: %v", err)
+	}
+	c.Logger.Debugf("Restarting at sequence %d, which the node decided and carried into a later view", md.GetLatestSequence())
+	return md.GetLatestSequence() - 1
 }
 
 func (c *Consensus) waitForEachOther() {
