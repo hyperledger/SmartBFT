@@ -62,7 +62,6 @@ type App struct {
 	secondClock     *time.Ticker
 	logger          *zap.SugaredLogger
 	metricsProvider metrics.Provider
-	lastRecord      lastRecord
 	verificationSeq atomic.Uint64
 	clientsToRevoke []string // clients whose requests become invalid once a reconfig is delivered
 	revokedClients  sync.Map
@@ -72,11 +71,6 @@ type App struct {
 	revokePending     atomic.Bool
 	messageLost       func(*smartbftprotos.Message) bool
 	lock              sync.Mutex
-}
-
-type lastRecord struct {
-	proposal   types.Proposal
-	signatures []types.Signature
 }
 
 // Mute mutes the log
@@ -109,15 +103,16 @@ func (a *App) Sync() types.SyncResponse {
 		}()
 	}
 
-	records := a.Node.cb.readAll(a.latestMD)
+	batches := a.Node.cb.readAll(a.latestMD)
 	reconfigSync := types.ReconfigSync{InReplicatedDecisions: false}
-	for _, record := range records {
+	for _, batch := range batches {
+		record := batch.record
 		proposal := types.Proposal{
 			Payload:  record.Batch.toBytes(),
 			Metadata: record.Metadata,
 		}
 		a.logger.Debugf("Sync deliver view %d last seq %d", a.latestMD.GetViewId(), a.latestMD.GetLatestSequence())
-		a.Deliver(proposal, nil)
+		a.deliver(proposal, nil, batch.commitView)
 		for _, req := range record.Batch.Requests {
 			request := requestFromBytes(req)
 			if request.Reconfig.InLatestDecision {
@@ -296,23 +291,26 @@ func (a *App) MembershipChange() bool {
 	return false
 }
 
-// Deliver delivers the given proposal
+// Deliver delivers the given proposal, and stores it with the view its signatures were made in
 func (a *App) Deliver(proposal types.Proposal, signatures []types.Signature) types.Reconfig {
+	commitView, _, err := a.VerifyConsenterSig(signatures[0], proposal) // SmartBFT verified that all are of one view
+	if err != nil {
+		a.logger.Panicf("Delivered a signature without a commit view: %v", err)
+	}
+	return a.deliver(proposal, signatures, &commitView)
+}
+
+func (a *App) deliver(proposal types.Proposal, signatures []types.Signature, commitView *uint64) types.Reconfig {
 	a.lock.Lock()
 	defer a.lock.Unlock()
-	defer func() {
-		a.lastRecord = lastRecord{
-			proposal:   proposal,
-			signatures: signatures,
-		}
-	}()
 	record := &AppRecord{
 		Metadata: proposal.Metadata,
 		Batch:    batchFromBytes(proposal.Payload),
 	}
-	a.Node.cb.add(record)
+	a.Node.cb.add(record, commitView)
 	a.lastDecision = &types.Decision{
 		Proposal:   proposal,
+		CommitView: commitView,
 		Signatures: signatures,
 	}
 
@@ -360,10 +358,16 @@ func (a *App) revokeClients() {
 type committedBatches struct {
 	lock     sync.RWMutex
 	latestMD *smartbftprotos.ViewMetadata
-	records  []*AppRecord
+	batches  []committedBatch
 }
 
-func (cb *committedBatches) add(record *AppRecord) {
+// committedBatch is a committed record, with the view the signatures it was first committed with were made in.
+type committedBatch struct {
+	record     *AppRecord
+	commitView *uint64
+}
+
+func (cb *committedBatches) add(record *AppRecord, commitView *uint64) {
 	cb.lock.Lock()
 	defer cb.lock.Unlock()
 
@@ -379,25 +383,28 @@ func (cb *committedBatches) add(record *AppRecord) {
 		return
 	}
 	cb.latestMD = md
-	cb.records = append(cb.records, record)
+	cb.batches = append(cb.batches, committedBatch{record: record, commitView: commitView})
 }
 
-func (cb *committedBatches) readAll(from *smartbftprotos.ViewMetadata) []*AppRecord {
+func (cb *committedBatches) readAll(from *smartbftprotos.ViewMetadata) []committedBatch {
 	cb.lock.RLock()
 	defer cb.lock.RUnlock()
 
-	var res []*AppRecord
-	for _, entry := range cb.records {
+	var res []committedBatch
+	for _, entry := range cb.batches {
 		md := &smartbftprotos.ViewMetadata{}
-		if err := proto.Unmarshal(entry.Metadata, md); err != nil {
+		if err := proto.Unmarshal(entry.record.Metadata, md); err != nil {
 			panic(err)
 		}
 		if md.GetViewId() < from.GetViewId() || md.GetLatestSequence() <= from.GetLatestSequence() {
 			continue
 		}
-		res = append(res, &AppRecord{
-			Metadata: entry.Metadata,
-			Batch:    entry.Batch,
+		res = append(res, committedBatch{
+			record: &AppRecord{
+				Metadata: entry.record.Metadata,
+				Batch:    entry.record.Batch,
+			},
+			commitView: entry.commitView,
 		})
 	}
 	return res
@@ -506,8 +513,9 @@ func newNode(id uint64, network *Network, testName string, testDir string, rotat
 			Synchronizer:       app,
 			Application:        app,
 			WALInitialContent:  walInitialEntries,
-			LastProposal:       app.lastRecord.proposal,
-			LastSignatures:     app.lastRecord.signatures,
+			LastProposal:       app.lastDecision.Proposal,
+			LastSignatures:     app.lastDecision.Signatures,
+			LastCommitView:     app.lastDecision.CommitView,
 		}
 		if app.heartbeatTime != nil {
 			app.clock.Stop()

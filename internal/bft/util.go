@@ -335,6 +335,7 @@ type ProposalMaker struct {
 func (pm *ProposalMaker) NewProposer(leader, proposalSequence, viewNum, decisionsInView uint64, quorumSize int, carried *types.Proposal) (proposer Proposer, phase Phase, startsWith *types.Proposal) {
 	view := &View{
 		RetrieveCheckpoint: pm.Checkpoint.Get,
+		WithoutCommitView:  pm.Checkpoint.WithoutCommitView,
 		DecisionsPerLeader: pm.DecisionsPerLeader,
 		N:                  pm.N,
 		NodesList:          pm.NodesList,
