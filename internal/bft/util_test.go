@@ -203,7 +203,7 @@ type noopSigner struct{}
 
 func (noopSigner) Sign([]byte) []byte { return nil }
 
-func (noopSigner) SignProposal(types.Proposal, []byte) *types.Signature { return nil }
+func (noopSigner) SignProposal(types.ProposalInView, []byte) *types.Signature { return nil }
 
 // TestViewDataInFlightWhileStored makes sure that the in flight proposal and whether it is prepared,
 // as reported in a view data message, are taken together, even while the view stores a new in flight proposal.

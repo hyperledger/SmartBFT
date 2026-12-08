@@ -541,7 +541,7 @@ func TestNormalProcess(t *testing.T) {
 	signer.On("Sign", mock.Anything).Return([]byte{1, 2, 3})
 	verifier := &mocks.VerifierMock{}
 	verifier.On("VerifySignature", mock.Anything).Return(nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 	controller := &mocks.ViewController{}
 	viewNumChan := make(chan uint64)
 	seqNumChan := make(chan uint64)
@@ -776,7 +776,7 @@ func TestBadViewDataMessage(t *testing.T) {
 			verifier := &mocks.VerifierMock{}
 			test.mutateVerifySig(verifier)
 			verifier.On("VerifySignature", mock.Anything).Return(nil)
-			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 			verifier.On("VerifyProposal", mock.Anything).Return(nil, nil)
 			verifier.On("RequestsFromProposal", mock.Anything).Return(nil)
 			app := &mocks.ApplicationMock{}
@@ -997,7 +997,7 @@ func TestBadNewViewMessage(t *testing.T) {
 			verifier := &mocks.VerifierMock{}
 			test.mutateVerifySig(verifier)
 			verifier.On("VerifySignature", mock.Anything).Return(nil)
-			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 			verifier.On("VerifyProposal", mock.Anything).Return(nil, nil)
 			verifier.On("RequestsFromProposal", mock.Anything).Return(nil)
 			app := &mocks.ApplicationMock{}
@@ -1270,7 +1270,7 @@ func TestCommitLastDecision(t *testing.T) {
 	signer.On("Sign", mock.Anything).Return([]byte{1, 2, 3})
 	verifier := &mocks.VerifierMock{}
 	verifier.On("VerifySignature", mock.Anything).Return(nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 	verifier.On("VerifyProposal", mock.Anything).Return(nil, nil)
 	verifier.On("RequestsFromProposal", mock.Anything).Return(nil)
 	controller := &mocks.ViewController{}
@@ -1601,7 +1601,7 @@ func TestValidateLastDecision(t *testing.T) {
 				LastDecisionSignatures: lastDecisionSignaturesProtos,
 			},
 			mutateVerify: func(verifier *mocks.VerifierMock) {
-				verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, errors.New(""))
+				verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, errors.New(""))
 			},
 		},
 		{
@@ -1614,7 +1614,7 @@ func TestValidateLastDecision(t *testing.T) {
 				LastDecisionSignatures: []*protos.Signature{{Signer: 0, Value: []byte{4}, Msg: []byte{5}}, {Signer: 0, Value: []byte{4}, Msg: []byte{5}}, {Signer: 1, Value: []byte{4}, Msg: []byte{5}}},
 			},
 			mutateVerify: func(verifier *mocks.VerifierMock) {
-				verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+				verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 			},
 		},
 		{
@@ -1627,7 +1627,7 @@ func TestValidateLastDecision(t *testing.T) {
 				LastDecisionSignatures: lastDecisionSignaturesProtos,
 			},
 			mutateVerify: func(verifier *mocks.VerifierMock) {
-				verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+				verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 			},
 			valid:    true,
 			sequence: 1,
@@ -1993,7 +1993,7 @@ func TestCheckInFlightNoProposal(t *testing.T) {
 	} {
 		t.Run(test.description, func(t *testing.T) {
 			verifier := &mocks.VerifierMock{}
-			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 			messages := make([]*protos.ViewData, 0)
 			for range 4 {
 				messages = append(messages, proto.Clone(vd).(*protos.ViewData))
@@ -2153,7 +2153,7 @@ func TestCheckInFlightWithProposal(t *testing.T) {
 	} {
 		t.Run(test.description, func(t *testing.T) {
 			verifier := &mocks.VerifierMock{}
-			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 			messages := make([]*protos.ViewData, 0)
 			for range 4 {
 				messages = append(messages, proto.Clone(vd).(*protos.ViewData))
@@ -2192,7 +2192,7 @@ func testCarryInFlight(t *testing.T, decidedOnAbort string) {
 	signer.On("Sign", mock.Anything).Return([]byte{1, 2, 3})
 	verifier := &mocks.VerifierMock{}
 	verifier.On("VerifySignature", mock.Anything).Return(nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 	checkpoint := types.Checkpoint{}
 	checkpoint.Set(lastDecision, lastDecisionSignatures)
 	viewData := preparedInFlightViewData()
@@ -2280,7 +2280,7 @@ func TestAlreadyDecidedInFlightProposal(t *testing.T) {
 		t.Run(fmt.Sprintf("last decision at %d", lastDecision), func(t *testing.T) {
 			verifier := &mocks.VerifierMock{}
 			verifier.On("VerifySignature", mock.Anything).Return(nil)
-			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 
 			vc, app, _ := newViewChangerWithInFlight(t, verifier) // its last decision is the in flight proposal
 			if lastDecision > 2 {
@@ -2435,7 +2435,7 @@ func TestCommitWhileHavingInFlight(t *testing.T) {
 	})
 	verifier := &mocks.VerifierMock{}
 	verifier.On("VerifySignature", mock.Anything).Return(nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 	verifier.On("RequestsFromProposal", mock.Anything).Return(nil)
 	controller := &mocks.ViewController{}
 	controller.On("ViewChanged", mock.Anything, mock.Anything, mock.Anything)
@@ -2521,7 +2521,7 @@ func TestDontCommitInFlight(t *testing.T) {
 	log := basicLog.Sugar()
 	verifier := &mocks.VerifierMock{}
 	verifier.On("VerifySignature", mock.Anything).Return(nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 	controller := &mocks.ViewController{}
 	viewNumChan := make(chan uint64)
 	seqNumChan := make(chan uint64)
@@ -2723,7 +2723,7 @@ func TestNewViewWithForgedQuorum(t *testing.T) {
 
 			// the generic expectation is registered last, so that the more specific ones take precedence
 			verifier.On("VerifySignature", mock.Anything).Return(nil)
-			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 
 			signed := test.signed(bft.MarshalOrPanic(preparedInFlightViewData()))
 
@@ -2810,7 +2810,7 @@ func TestNewViewWithoutQuorumSyncs(t *testing.T) {
 			}
 			// the generic expectation is registered last, so that the more specific ones take precedence
 			verifier.On("VerifySignature", mock.Anything).Return(nil)
-			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 
 			vc, app, viewChangedChan := newViewChangerWithInFlight(t, verifier)
 
@@ -2860,7 +2860,7 @@ func TestNewViewWithoutQuorumSyncs(t *testing.T) {
 func TestNoOtherNewViewAfterTheInFlightProposalIsRefused(t *testing.T) {
 	verifier := &mocks.VerifierMock{}
 	verifier.On("VerifySignature", mock.Anything).Return(nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 
 	vc, app, viewChangedChan := newViewChangerWithInFlight(t, verifier)
 	ticker := make(chan time.Time)
@@ -3001,7 +3001,7 @@ func TestStartViewIsEntered(t *testing.T) {
 		t.Run(test.description, func(t *testing.T) {
 			verifier := &mocks.VerifierMock{}
 			verifier.On("VerifySignature", mock.Anything).Return(nil)
-			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 
 			vc, app, viewChangedChan := newViewChangerWithInFlight(t, verifier)
 			ticker := make(chan time.Time)
@@ -3079,7 +3079,7 @@ func TestNewViewOfCurrentViewIsIgnored(t *testing.T) {
 		t.Run(test.description, func(t *testing.T) {
 			verifier := &mocks.VerifierMock{}
 			verifier.On("VerifySignature", mock.Anything).Return(nil)
-			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 
 			vc, app, viewChangedChan := newViewChangerWithInFlight(t, verifier)
 			panicked := make(chan string, 1)
@@ -3236,7 +3236,7 @@ func TestNewViewWithoutLeaderViewData(t *testing.T) {
 				test.mutateVerify(verifier)
 			}
 			verifier.On("VerifySignature", mock.Anything).Return(nil)
-			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 			verifier.On("RequestsFromProposal", mock.Anything).Return(nil)
 			controller := &mocks.ViewController{}
 			viewNumChan := make(chan uint64, 1)

@@ -7,6 +7,7 @@ package test
 
 import (
 	"encoding/asn1"
+	"encoding/binary"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -245,9 +246,13 @@ func (a *App) VerifyRequest(val []byte) (types.RequestInfo, error) {
 	return types.RequestInfo{ID: req.ID, ClientID: req.ClientID}, nil
 }
 
-// VerifyConsenterSig verifies a nodes signature on the given proposal
-func (a *App) VerifyConsenterSig(signature types.Signature, _ types.Proposal) ([]byte, error) {
-	return signature.Msg, nil
+// VerifyConsenterSig verifies a nodes signature on the given proposal, and returns the view it was made in, which is
+// the signature's value.
+func (a *App) VerifyConsenterSig(signature types.Signature, _ types.Proposal) (uint64, []byte, error) {
+	if len(signature.Value) != 8 {
+		return 0, nil, fmt.Errorf("the signature of %d has no commit view", signature.ID)
+	}
+	return binary.BigEndian.Uint64(signature.Value), signature.Msg, nil
 }
 
 func (a *App) AuxiliaryData(msg []byte) []byte {
@@ -269,13 +274,13 @@ func (a *App) Sign([]byte) []byte {
 	return nil
 }
 
-// SignProposal signs on the given proposal
-func (a *App) SignProposal(_ types.Proposal, aux []byte) *types.Signature {
+// SignProposal signs on the given proposal and the view it is committed in, which becomes the signature's value
+func (a *App) SignProposal(proposal types.ProposalInView, aux []byte) *types.Signature {
 	cnt := a.Node.n.Count()
 	if len(aux) == 0 && cnt > 1 && a.messageLost == nil {
 		a.logger.Panicf("didn't receive prepares from anyone, n=%d", cnt)
 	}
-	return &types.Signature{ID: a.ID, Msg: aux}
+	return &types.Signature{ID: a.ID, Value: binary.BigEndian.AppendUint64(nil, proposal.CommitView), Msg: aux}
 }
 
 // AssembleProposal assembles a new proposal from the given requests

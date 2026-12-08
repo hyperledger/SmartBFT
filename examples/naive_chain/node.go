@@ -7,6 +7,7 @@ package naive
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
@@ -87,8 +88,12 @@ func (*Node) VerifyRequest(val []byte) (bft.RequestInfo, error) {
 	return bft.RequestInfo{}, nil
 }
 
-func (*Node) VerifyConsenterSig(_ bft.Signature, prop bft.Proposal) ([]byte, error) {
-	return nil, nil
+// VerifyConsenterSig returns the view the signature was made in, which is the signature's value.
+func (*Node) VerifyConsenterSig(signature bft.Signature, _ bft.Proposal) (uint64, []byte, error) {
+	if len(signature.Value) != 8 {
+		return 0, nil, fmt.Errorf("the signature of %d has no commit view", signature.ID)
+	}
+	return binary.BigEndian.Uint64(signature.Value), nil, nil
 }
 
 func (*Node) VerifySignature(signature bft.Signature) error {
@@ -103,9 +108,11 @@ func (*Node) Sign(msg []byte) []byte {
 	return nil
 }
 
-func (n *Node) SignProposal(bft.Proposal, []byte) *bft.Signature {
+// SignProposal "signs" the proposal and the view it is committed in, which becomes the signature's value.
+func (n *Node) SignProposal(proposal bft.ProposalInView, _ []byte) *bft.Signature {
 	return &bft.Signature{
-		ID: n.id,
+		ID:    n.id,
+		Value: binary.BigEndian.AppendUint64(nil, proposal.CommitView),
 	}
 }
 

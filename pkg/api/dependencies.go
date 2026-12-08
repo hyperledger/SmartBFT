@@ -47,8 +47,10 @@ type WriteAheadLog interface {
 type Signer interface {
 	// Sign signs on the given data and returns the signature.
 	Sign([]byte) []byte
-	// SignProposal signs on the given proposal and returns a composite Signature.
-	SignProposal(proposal bft.Proposal, auxiliaryInput []byte) *bft.Signature
+	// SignProposal signs on the given proposal and the view it is committed in, and returns a composite Signature.
+	// The signature must cover the commit view, and the application stores the view with the decision, but keeps it
+	// out of the data it hashes: nodes that commit a carried proposal in different views store the same block.
+	SignProposal(proposal bft.ProposalInView, auxiliaryInput []byte) *bft.Signature
 }
 
 // Verifier validates data and verifies signatures.
@@ -58,8 +60,10 @@ type Verifier interface {
 	// VerifyRequest verifies the given request and returns its info.
 	VerifyRequest(val []byte) (bft.RequestInfo, error)
 	// VerifyConsenterSig verifies the signature for the given proposal.
-	// It returns the auxiliary data in the signature.
-	VerifyConsenterSig(signature bft.Signature, prop bft.Proposal) ([]byte, error)
+	// It returns the view the signature was made in, and the auxiliary data in the signature.
+	// A signature that doesn't include a view is invalid.
+	// A decision the application gets from another node is valid only if all its signatures are of one view.
+	VerifyConsenterSig(signature bft.Signature, prop bft.Proposal) (commitView uint64, auxiliaryInput []byte, err error)
 	// VerifySignature verifies the signature.
 	VerifySignature(signature bft.Signature) error
 	// VerificationSequence returns the current verification sequence.

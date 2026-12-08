@@ -190,7 +190,7 @@ func TestPrePrepareAndPrevCommits(t *testing.T) {
 			verifier := &mocks.VerifierMock{}
 			verifier.On("VerificationSequence").Return(uint64(1))
 			verifier.On("VerifyProposal", mock.Anything, mock.Anything).Return(nil, nil)
-			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 			verifier.On("VerifySignature", mock.Anything).Return(nil)
 			verifier.On("AuxiliaryData", mock.Anything).Return(nil)
 			signer := &mocks.SignerMock{}
@@ -580,7 +580,7 @@ func TestBadCommit(t *testing.T) {
 	verifier := &mocks.VerifierMock{}
 	verifier.On("VerificationSequence").Return(uint64(1))
 	verifier.On("VerifyProposal", mock.Anything).Return(nil, nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, errors.New(""))
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, errors.New(""))
 	signer := &mocks.SignerMock{}
 	signer.On("Sign", mock.Anything).Return([]byte{1, 2, 3})
 	signer.On("SignProposal", mock.Anything, mock.Anything).Return(&types.Signature{
@@ -668,7 +668,7 @@ func TestNormalPath(t *testing.T) {
 	verifier := &mocks.VerifierMock{}
 	verifier.On("VerificationSequence").Return(uint64(1))
 	verifier.On("VerifyProposal", mock.Anything, mock.Anything).Return(nil, nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 	verifier.On("VerifySignature", mock.Anything).Return(nil)
 	signer := &mocks.SignerMock{}
 	signer.On("SignProposal", mock.Anything, mock.Anything).Return(&types.Signature{
@@ -797,7 +797,7 @@ func TestTwoSequences(t *testing.T) {
 	verifier.On("VerificationSequence").Return(uint64(1))
 	verifier.On("VerifySignature", mock.Anything).Return(nil)
 	verifier.On("VerifyProposal", mock.Anything, mock.Anything).Return(nil, nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 	signer := &mocks.SignerMock{}
 	signer.On("Sign", mock.Anything).Return([]byte{1, 2, 3})
 	signer.On("SignProposal", mock.Anything, mock.Anything).Return(&types.Signature{
@@ -931,7 +931,7 @@ func TestViewPersisted(t *testing.T) {
 			verifier.On("VerificationSequence").Return(uint64(1))
 			verifier.On("VerifyProposal", mock.Anything).Return(requests, nil)
 			verifier.On("RequestsFromProposal", mock.Anything).Return(requests).Maybe()
-			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 
 			var prepareSent sync.WaitGroup
 			var commitSent sync.WaitGroup
@@ -1290,7 +1290,7 @@ func TestTwoPrePreparesInARow(t *testing.T) {
 	})
 
 	verifier := &mocks.VerifierMock{}
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 	verifier.On("VerifySignature", mock.Anything).Return(nil)
 	verifier.On("VerificationSequence").Return(uint64(1))
 
@@ -1519,7 +1519,7 @@ func newView(t *testing.T, selfID uint64, network map[uint64]*testedView) *teste
 	verifier.On("VerifySignature", mock.Anything).Return(nil)
 	verifier.On("VerificationSequence").Return(uint64(1))
 	verifier.On("VerifyProposal", mock.Anything, mock.Anything).Return(nil, nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 
 	tv := &testedView{}
 
@@ -1796,7 +1796,7 @@ func TestViewStartsWithACarriedProposal(t *testing.T) {
 			verifier := &mocks.VerifierMock{}
 			verifier.On("VerificationSequence").Return(uint64(1))
 			verifier.On("VerifyProposal", mock.Anything).Return(nil, nil)
-			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 			view := newCarryingView(test.selfID, carriedProposal, comm, verifier)
 			view.Decider = decider
 			view.State = state
@@ -1871,6 +1871,39 @@ func TestViewDoesNotVerifyADecidedCarriedProposalAgain(t *testing.T) {
 	verifier.AssertNotCalled(t, "VerifyProposal", mock.Anything)
 }
 
+// TestViewSignsTheCommitWithItsView makes sure that a view signs its commit together with the view it runs in, also for
+// a proposal carried from an earlier view, which keeps the metadata of the view it was proposed in.
+func TestViewSignsTheCommitWithItsView(t *testing.T) {
+	prepareFrom := &protos.Message{
+		Version: types.ProtocolVersion,
+		Content: &protos.Message_Prepare{Prepare: &protos.Prepare{View: 2, Seq: 5, Digest: carriedProposal.Digest()}},
+	}
+	sent := make(chan *protos.Message, 10)
+	comm := &mocks.CommMock{}
+	comm.On("BroadcastConsensus", mock.Anything).Run(func(args mock.Arguments) {
+		sent <- args.Get(0).(*protos.Message)
+	})
+	verifier := &mocks.VerifierMock{}
+	verifier.On("VerificationSequence").Return(uint64(1))
+	verifier.On("VerifyProposal", mock.Anything).Return(nil, nil)
+	view := newCarryingView(4, carriedProposal, comm, verifier)
+	view.InFlight = &bft.InFlightData{}
+	signed := make(chan types.ProposalInView, 1)
+	signer := &mocks.SignerMock{}
+	signer.On("SignProposal", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		signed <- args.Get(0).(types.ProposalInView)
+	}).Return(&types.Signature{ID: 4, Value: []byte{4}})
+	view.Signer = signer
+
+	view.Start()
+	defer view.Abort()
+	require.NotNil(t, nextMessage(t, sent).GetPrepare())
+	view.HandleMessage(2, prepareFrom)
+	view.HandleMessage(3, prepareFrom)
+	require.NotNil(t, nextMessage(t, sent).GetCommit())
+	require.Equal(t, types.ProposalInView{Proposal: carriedProposal, CommitView: 2}, <-signed)
+}
+
 // TestViewCountsTheProposalAfterACarriedOne makes sure that after deciding a carried proposal, which doesn't count in
 // the view, the view accepts the leader's next proposal with no decisions in the view, and counts it.
 func TestViewCountsTheProposalAfterACarriedOne(t *testing.T) {
@@ -1908,7 +1941,7 @@ func TestViewCountsTheProposalAfterACarriedOne(t *testing.T) {
 	verifier := &mocks.VerifierMock{}
 	verifier.On("VerificationSequence").Return(uint64(1))
 	verifier.On("VerifyProposal", mock.Anything).Return(nil, nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 	view := newCarryingView(4, carriedProposal, comm, verifier)
 	view.Decider = decider
 	view.Start()

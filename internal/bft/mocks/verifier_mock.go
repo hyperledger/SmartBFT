@@ -196,31 +196,37 @@ func (_c *VerifierMock_VerificationSequence_Call) RunAndReturn(run func() uint64
 }
 
 // VerifyConsenterSig provides a mock function for the type VerifierMock
-func (_mock *VerifierMock) VerifyConsenterSig(signature types.Signature, prop types.Proposal) ([]byte, error) {
+func (_mock *VerifierMock) VerifyConsenterSig(signature types.Signature, prop types.Proposal) (uint64, []byte, error) {
 	ret := _mock.Called(signature, prop)
 
 	if len(ret) == 0 {
 		panic("no return value specified for VerifyConsenterSig")
 	}
 
-	var r0 []byte
-	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(types.Signature, types.Proposal) ([]byte, error)); ok {
+	var r0 uint64
+	var r1 []byte
+	var r2 error
+	if returnFunc, ok := ret.Get(0).(func(types.Signature, types.Proposal) (uint64, []byte, error)); ok {
 		return returnFunc(signature, prop)
 	}
-	if returnFunc, ok := ret.Get(0).(func(types.Signature, types.Proposal) []byte); ok {
+	if returnFunc, ok := ret.Get(0).(func(types.Signature, types.Proposal) uint64); ok {
 		r0 = returnFunc(signature, prop)
 	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).([]byte)
-		}
+		r0 = ret.Get(0).(uint64)
 	}
-	if returnFunc, ok := ret.Get(1).(func(types.Signature, types.Proposal) error); ok {
+	if returnFunc, ok := ret.Get(1).(func(types.Signature, types.Proposal) []byte); ok {
 		r1 = returnFunc(signature, prop)
 	} else {
-		r1 = ret.Error(1)
+		if ret.Get(1) != nil {
+			r1 = ret.Get(1).([]byte)
+		}
 	}
-	return r0, r1
+	if returnFunc, ok := ret.Get(2).(func(types.Signature, types.Proposal) error); ok {
+		r2 = returnFunc(signature, prop)
+	} else {
+		r2 = ret.Error(2)
+	}
+	return r0, r1, r2
 }
 
 // VerifierMock_VerifyConsenterSig_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'VerifyConsenterSig'
@@ -253,12 +259,12 @@ func (_c *VerifierMock_VerifyConsenterSig_Call) Run(run func(signature types.Sig
 	return _c
 }
 
-func (_c *VerifierMock_VerifyConsenterSig_Call) Return(bytes []byte, err error) *VerifierMock_VerifyConsenterSig_Call {
-	_c.Call.Return(bytes, err)
+func (_c *VerifierMock_VerifyConsenterSig_Call) Return(commitView uint64, auxiliaryInput []byte, err error) *VerifierMock_VerifyConsenterSig_Call {
+	_c.Call.Return(commitView, auxiliaryInput, err)
 	return _c
 }
 
-func (_c *VerifierMock_VerifyConsenterSig_Call) RunAndReturn(run func(signature types.Signature, prop types.Proposal) ([]byte, error)) *VerifierMock_VerifyConsenterSig_Call {
+func (_c *VerifierMock_VerifyConsenterSig_Call) RunAndReturn(run func(signature types.Signature, prop types.Proposal) (uint64, []byte, error)) *VerifierMock_VerifyConsenterSig_Call {
 	_c.Call.Return(run)
 	return _c
 }
