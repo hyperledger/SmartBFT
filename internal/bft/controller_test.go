@@ -146,7 +146,7 @@ func TestLeaderPropose(t *testing.T) {
 	verifier.On("VerifyRequest", req).Return(types.RequestInfo{}, nil)
 	verifier.On("VerificationSequence").Return(uint64(1))
 	verifier.On("VerifyProposal", mock.Anything, mock.Anything).Return(nil, nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything, mock.Anything).Return(nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 	verifier.On("AuxiliaryData", mock.Anything).Return(bft.MarshalOrPanic(&protos.PreparesFrom{
 		Ids: []uint64{11, 23},
 	}))
@@ -407,7 +407,7 @@ func TestSyncPrevView(t *testing.T) {
 	verifier := &mocks.VerifierMock{}
 	verifier.On("VerifyProposal", mock.Anything, mock.Anything).Return(nil, nil)
 	verifier.On("VerificationSequence").Return(uint64(1))
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything, mock.Anything).Return(nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 	signer := &mocks.SignerMock{}
 	signer.On("SignProposal", mock.Anything, mock.Anything).Return(&types.Signature{
 		ID:    4,
@@ -712,7 +712,7 @@ func TestSyncInform(t *testing.T) {
 	verifier.On("AuxiliaryData", mock.Anything).Return(bft.MarshalOrPanic(&protos.PreparesFrom{
 		Ids: []uint64{1},
 	}))
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(bft.MarshalOrPanic(&protos.PreparesFrom{
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), bft.MarshalOrPanic(&protos.PreparesFrom{
 		Ids: []uint64{1},
 	}), nil)
 
@@ -893,7 +893,7 @@ func TestRotateFromLeaderToFollower(t *testing.T) {
 	verifier.On("VerifyRequest", req).Return(types.RequestInfo{}, nil)
 	verifier.On("VerificationSequence").Return(uint64(1))
 	verifier.On("VerifyProposal", mock.Anything, mock.Anything).Return(nil, nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything, mock.Anything).Return(nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 	verifier.On("AuxiliaryData", mock.Anything).Return(bft.MarshalOrPanic(&protos.PreparesFrom{
 		Ids: []uint64{1, 3},
 	}))
@@ -1057,7 +1057,7 @@ func TestRotateFromFollowerToLeader(t *testing.T) {
 	verifier.On("VerifyRequest", req).Return(types.RequestInfo{}, nil)
 	verifier.On("VerificationSequence").Return(uint64(1))
 	verifier.On("VerifyProposal", mock.Anything, mock.Anything).Return(nil, nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 	verifier.On("AuxiliaryData", mock.Anything).Return(bft.MarshalOrPanic(&protos.PreparesFrom{
 		Ids: []uint64{1, 3},
 	}))
@@ -1240,7 +1240,7 @@ func TestDeliverTwiceOnceFromSyncAndOnceFromViewData(t *testing.T) {
 	verifier.On("VerifySignature", mock.Anything).Run(func(args mock.Arguments) {
 		verifierSigWG.Done()
 	}).Return(nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(bft.MarshalOrPanic(&protos.PreparesFrom{
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), bft.MarshalOrPanic(&protos.PreparesFrom{
 		Ids: []uint64{1},
 	}), nil)
 	verifier.On("VerifyProposal", mock.Anything, mock.Anything).Return(nil, nil)

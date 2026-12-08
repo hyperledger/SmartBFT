@@ -511,7 +511,7 @@ func (v *View) processPrepares() Phase {
 		v.Logger.Panicf("Failed marshaling prepares from: %v", err)
 	}
 
-	v.myProposalSig = v.Signer.SignProposal(*proposal, prpFromRaw)
+	v.myProposalSig = v.Signer.SignProposal(types.ProposalInView{Proposal: *proposal, CommitView: v.Number}, prpFromRaw)
 
 	seq := v.ProposalSequence
 
@@ -689,7 +689,7 @@ func (v *View) verifyPrevCommitSignatures(prevCommitSignatures []*protos.Signatu
 
 	// All previous commit signatures should be verifiable
 	for _, sig := range prevCommitSignatures {
-		aux, err := v.Verifier.VerifyConsenterSig(types.Signature{
+		_, aux, err := v.Verifier.VerifyConsenterSig(types.Signature{
 			ID:    sig.GetSigner(),
 			Msg:   sig.GetMsg(),
 			Value: sig.GetValue(),
@@ -892,7 +892,7 @@ func (vv *voteVerifier) verifyVote(vote *protos.Message) {
 		return
 	}
 
-	_, err := vv.v.Verifier.VerifyConsenterSig(types.Signature{
+	_, _, err := vv.v.Verifier.VerifyConsenterSig(types.Signature{
 		ID:    commit.GetSignature().GetSigner(),
 		Value: commit.GetSignature().GetValue(),
 		Msg:   commit.GetSignature().GetMsg(),

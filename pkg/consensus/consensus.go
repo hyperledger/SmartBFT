@@ -42,8 +42,10 @@ type Consensus struct {
 	Metadata           *protos.ViewMetadata
 	LastProposal       types.Proposal
 	LastSignatures     []types.Signature
-	Scheduler          <-chan time.Time
-	ViewChangerTicker  <-chan time.Time
+	// LastCommitView is the view LastSignatures were made in, as in Decision.CommitView.
+	LastCommitView    *uint64
+	Scheduler         <-chan time.Time
+	ViewChangerTicker <-chan time.Time
 
 	submittedChan chan struct{}
 	inFlight      *algorithm.InFlightData
