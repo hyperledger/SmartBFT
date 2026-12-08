@@ -498,7 +498,7 @@ func (v *View) processPrepares() Phase {
 	// SignProposal returns a types.Signature with the following 3 fields:
 	// ID: The integer that represents this node.
 	// Value: The signature, encoded according to the specific signature specification.
-	// Msg: A succinct representation of the proposal and the view it is committed in, which binds them unequivocally.
+	// Msg: A succinct representation of the proposal that binds this proposal unequivocally.
 
 	// The block proof consists of the aggregation of all these signatures from 2f+1 commits of different nodes.
 

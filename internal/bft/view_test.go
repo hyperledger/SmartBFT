@@ -1734,7 +1734,7 @@ func savedRecord(t *testing.T, entry []byte) *protos.SavedMessage {
 
 // TestViewStartsWithACarriedProposal makes sure that a view with a proposal carried from an earlier view starts with
 // it at its first sequence, as if the leader had proposed it: the view saves it as a pre-prepare of this view, sends a
-// prepare for it, and decides it with its bytes unchanged. The metadata of the earlier view doesn't make the view
+// prepare for it, signs its commit with this view, and decides it with its bytes unchanged. The metadata of the earlier view doesn't make the view
 // reject it, and the leader doesn't send a pre-prepare for it. The proposal was prepared in the earlier view, so the
 // commit record that proves it stays in the write ahead log. Its decision doesn't count as a decision in the view.
 func TestViewStartsWithACarriedProposal(t *testing.T) {
@@ -1812,6 +1812,8 @@ func TestViewStartsWithACarriedProposal(t *testing.T) {
 			commit := nextMessage(t, sent).GetCommit()
 			require.NotNil(t, commit)
 			require.Equal(t, uint64(2), commit.GetView())
+			view.Signer.(*mocks.SignerMock).AssertCalled(t, "SignProposal",
+				types.ProposalInView{Proposal: carriedProposal, CommitView: 2}, mock.Anything)
 
 			view.HandleMessage(2, commitFrom(2))
 			view.HandleMessage(3, commitFrom(3))
@@ -1869,39 +1871,6 @@ func TestViewDoesNotVerifyADecidedCarriedProposalAgain(t *testing.T) {
 	require.NotNil(t, prepare, "the view doesn't vote for the carried proposal")
 	require.Equal(t, uint64(2), prepare.GetView())
 	verifier.AssertNotCalled(t, "VerifyProposal", mock.Anything)
-}
-
-// TestViewSignsTheCommitWithItsView makes sure that a view signs its commit together with the view it runs in, also for
-// a proposal carried from an earlier view, which keeps the metadata of the view it was proposed in.
-func TestViewSignsTheCommitWithItsView(t *testing.T) {
-	prepareFrom := &protos.Message{
-		Version: types.ProtocolVersion,
-		Content: &protos.Message_Prepare{Prepare: &protos.Prepare{View: 2, Seq: 5, Digest: carriedProposal.Digest()}},
-	}
-	sent := make(chan *protos.Message, 10)
-	comm := &mocks.CommMock{}
-	comm.On("BroadcastConsensus", mock.Anything).Run(func(args mock.Arguments) {
-		sent <- args.Get(0).(*protos.Message)
-	})
-	verifier := &mocks.VerifierMock{}
-	verifier.On("VerificationSequence").Return(uint64(1))
-	verifier.On("VerifyProposal", mock.Anything).Return(nil, nil)
-	view := newCarryingView(4, carriedProposal, comm, verifier)
-	view.InFlight = &bft.InFlightData{}
-	signed := make(chan types.ProposalInView, 1)
-	signer := &mocks.SignerMock{}
-	signer.On("SignProposal", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
-		signed <- args.Get(0).(types.ProposalInView)
-	}).Return(&types.Signature{ID: 4, Value: []byte{4}})
-	view.Signer = signer
-
-	view.Start()
-	defer view.Abort()
-	require.NotNil(t, nextMessage(t, sent).GetPrepare())
-	view.HandleMessage(2, prepareFrom)
-	view.HandleMessage(3, prepareFrom)
-	require.NotNil(t, nextMessage(t, sent).GetCommit())
-	require.Equal(t, types.ProposalInView{Proposal: carriedProposal, CommitView: 2}, <-signed)
 }
 
 // TestViewCountsTheProposalAfterACarriedOne makes sure that after deciding a carried proposal, which doesn't count in

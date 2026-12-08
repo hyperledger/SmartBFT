@@ -42,8 +42,7 @@ type Consensus struct {
 	Metadata           *protos.ViewMetadata
 	LastProposal       types.Proposal
 	LastSignatures     []types.Signature
-	// LastCommitView is the view LastSignatures were made in, or nil if they don't include one, as in a decision made
-	// before commit signatures covered the view.
+	// LastCommitView is the view LastSignatures were made in, as in Decision.CommitView.
 	LastCommitView    *uint64
 	Scheduler         <-chan time.Time
 	ViewChangerTicker <-chan time.Time
