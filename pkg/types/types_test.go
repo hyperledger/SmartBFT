@@ -76,3 +76,37 @@ func TestCheckpoint(t *testing.T) {
 		{Signer: 2, Value: []byte{7}, Msg: []byte{8}},
 	}, signatures)
 }
+
+// TestCheckpointWithoutCommitView makes sure that the checkpoint tells a decision made before commit signatures covered
+// the view only by the decision the application reports without a view, and not by the genesis proposal.
+func TestCheckpointWithoutCommitView(t *testing.T) {
+	view := uint64(2)
+	decided := types.Proposal{Metadata: []byte{3}}
+	for _, test := range []struct {
+		description       string
+		set               func(*types.Checkpoint)
+		withoutCommitView bool
+	}{
+		{description: "the genesis proposal", set: func(*types.Checkpoint) {}},
+		{description: "a decision in a view", set: func(c *types.Checkpoint) { c.Set(decided, nil) }},
+		{
+			description: "a reported decision with a view",
+			set:         func(c *types.Checkpoint) { c.SetDecision(types.Decision{Proposal: decided, CommitView: &view}) },
+		},
+		{
+			description: "the reported genesis proposal",
+			set:         func(c *types.Checkpoint) { c.SetDecision(types.Decision{}) },
+		},
+		{
+			description:       "a reported decision without a view",
+			set:               func(c *types.Checkpoint) { c.SetDecision(types.Decision{Proposal: decided}) },
+			withoutCommitView: true,
+		},
+	} {
+		t.Run(test.description, func(t *testing.T) {
+			var checkpoint types.Checkpoint
+			test.set(&checkpoint)
+			require.Equal(t, test.withoutCommitView, checkpoint.WithoutCommitView())
+		})
+	}
+}

@@ -414,6 +414,8 @@ func (acceptingVerifier) VerifyProposal(types.Proposal) ([]types.RequestInfo, er
 
 func (acceptingVerifier) RequestsFromProposal(types.Proposal) []types.RequestInfo { return nil }
 
+func (acceptingVerifier) AuxiliaryData([]byte) []byte { return nil } // to sign a restored commit again
+
 // TestRestoredCarriedProposalIsKeptOnRestart makes sure that the controller knows the carried proposal of a view that
 // was restored from the write ahead log in the middle of it, so that a restart of the view at that sequence keeps it,
 // and the leader doesn't propose another proposal there.

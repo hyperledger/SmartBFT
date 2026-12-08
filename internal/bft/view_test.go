@@ -190,7 +190,7 @@ func TestPrePrepareAndPrevCommits(t *testing.T) {
 			verifier := &mocks.VerifierMock{}
 			verifier.On("VerificationSequence").Return(uint64(1))
 			verifier.On("VerifyProposal", mock.Anything, mock.Anything).Return(nil, nil)
-			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
+			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(1), nil, nil)
 			verifier.On("VerifySignature", mock.Anything).Return(nil)
 			verifier.On("AuxiliaryData", mock.Anything).Return(nil)
 			signer := &mocks.SignerMock{}
@@ -668,7 +668,7 @@ func TestNormalPath(t *testing.T) {
 	verifier := &mocks.VerifierMock{}
 	verifier.On("VerificationSequence").Return(uint64(1))
 	verifier.On("VerifyProposal", mock.Anything, mock.Anything).Return(nil, nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(1), nil, nil)
 	verifier.On("VerifySignature", mock.Anything).Return(nil)
 	signer := &mocks.SignerMock{}
 	signer.On("SignProposal", mock.Anything, mock.Anything).Return(&types.Signature{
@@ -797,7 +797,7 @@ func TestTwoSequences(t *testing.T) {
 	verifier.On("VerificationSequence").Return(uint64(1))
 	verifier.On("VerifySignature", mock.Anything).Return(nil)
 	verifier.On("VerifyProposal", mock.Anything, mock.Anything).Return(nil, nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(1), nil, nil)
 	signer := &mocks.SignerMock{}
 	signer.On("Sign", mock.Anything).Return([]byte{1, 2, 3})
 	signer.On("SignProposal", mock.Anything, mock.Anything).Return(&types.Signature{
@@ -931,10 +931,12 @@ func TestViewPersisted(t *testing.T) {
 			verifier.On("VerificationSequence").Return(uint64(1))
 			verifier.On("VerifyProposal", mock.Anything).Return(requests, nil)
 			verifier.On("RequestsFromProposal", mock.Anything).Return(requests).Maybe()
-			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
+			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(1), nil, nil)
+			verifier.On("AuxiliaryData", mock.Anything).Return(nil).Maybe()
 
 			var prepareSent sync.WaitGroup
 			var commitSent sync.WaitGroup
+			var lastCommit atomic.Value
 
 			comm := &mocks.CommMock{}
 			comm.On("BroadcastConsensus", mock.Anything).Run(func(args mock.Arguments) {
@@ -948,6 +950,7 @@ func TestViewPersisted(t *testing.T) {
 				}
 
 				if commit {
+					lastCommit.Store(msg.GetCommit())
 					commitSent.Done()
 					return
 				}
@@ -1085,6 +1088,10 @@ func TestViewPersisted(t *testing.T) {
 				persistedState.WAL = writeAheadLog
 
 				view = constructView()
+				// The restored view signs its commit again, rather than send the saved signature.
+				resigner := &mocks.SignerMock{}
+				resigner.On("SignProposal", mock.Anything, mock.Anything).Return(&types.Signature{Value: []byte{5}, ID: 2})
+				view.Signer = resigner
 
 				// Recover the view from WAL.
 				persistedState.Entries, err = writeAheadLog.ReadAll()
@@ -1100,6 +1107,7 @@ func TestViewPersisted(t *testing.T) {
 
 				// Wait until the node broadcasts the commit again.
 				commitSent.Wait()
+				require.Equal(t, []byte{5}, lastCommit.Load().(*protos.Commit).GetSignature().GetValue())
 			}
 
 			// Get the commits from nodes.
@@ -1290,7 +1298,7 @@ func TestTwoPrePreparesInARow(t *testing.T) {
 	})
 
 	verifier := &mocks.VerifierMock{}
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(1), nil, nil)
 	verifier.On("VerifySignature", mock.Anything).Return(nil)
 	verifier.On("VerificationSequence").Return(uint64(1))
 
@@ -1519,7 +1527,7 @@ func newView(t *testing.T, selfID uint64, network map[uint64]*testedView) *teste
 	verifier.On("VerifySignature", mock.Anything).Return(nil)
 	verifier.On("VerificationSequence").Return(uint64(1))
 	verifier.On("VerifyProposal", mock.Anything, mock.Anything).Return(nil, nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(1), nil, nil)
 
 	tv := &testedView{}
 
@@ -1796,7 +1804,7 @@ func TestViewStartsWithACarriedProposal(t *testing.T) {
 			verifier := &mocks.VerifierMock{}
 			verifier.On("VerificationSequence").Return(uint64(1))
 			verifier.On("VerifyProposal", mock.Anything).Return(nil, nil)
-			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
+			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(2), nil, nil)
 			view := newCarryingView(test.selfID, carriedProposal, comm, verifier)
 			view.Decider = decider
 			view.State = state
@@ -1873,6 +1881,261 @@ func TestViewDoesNotVerifyADecidedCarriedProposalAgain(t *testing.T) {
 	verifier.AssertNotCalled(t, "VerifyProposal", mock.Anything)
 }
 
+// signaturesOfViews returns signatures of nodes 1, 2, ... of the given views, as verifyViewInValue reads them.
+func signaturesOfViews(views ...byte) []*protos.Signature {
+	signatures := make([]*protos.Signature, 0, len(views))
+	for i, view := range views {
+		signatures = append(signatures, &protos.Signature{Signer: uint64(i + 1), Value: []byte{view}})
+	}
+	return signatures
+}
+
+// verifyViewInValue makes the verifier return the first byte of a signature's value as the view it was made in, and
+// reject a signature with no value, which has no view.
+func verifyViewInValue(verifier *mocks.VerifierMock) {
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(func(signature types.Signature, _ types.Proposal) (uint64, []byte, error) {
+		if len(signature.Value) == 0 {
+			return 0, nil, errors.New("no commit view")
+		}
+		return uint64(signature.Value[0]), nil, nil
+	})
+}
+
+// TestViewCountsOnlyCommitsOfItsView makes sure that a view decides only with commits of its own view: a commit for the
+// same carried proposal in an earlier view doesn't count, so the signatures of a decision are all of one view.
+func TestViewCountsOnlyCommitsOfItsView(t *testing.T) {
+	digest := carriedProposal.Digest()
+	prepareFrom := &protos.Message{
+		Version: types.ProtocolVersion,
+		Content: &protos.Message_Prepare{Prepare: &protos.Prepare{View: 2, Seq: 5, Digest: digest}},
+	}
+	commitFrom := func(signer uint64, view byte) *protos.Message {
+		return &protos.Message{
+			Version: types.ProtocolVersion,
+			Content: &protos.Message_Commit{Commit: &protos.Commit{
+				View: 2, Seq: 5, Digest: digest, Signature: &protos.Signature{Signer: signer, Value: []byte{view}},
+			}},
+		}
+	}
+	sent := make(chan *protos.Message, 10)
+	comm := &mocks.CommMock{}
+	comm.On("BroadcastConsensus", mock.Anything).Run(func(args mock.Arguments) {
+		sent <- args.Get(0).(*protos.Message)
+	})
+	decided := make(chan []types.Signature, 1)
+	decider := &mocks.Decider{}
+	decider.On("Decide", mock.Anything, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		decided <- args.Get(1).([]types.Signature)
+	})
+	verifier := &mocks.VerifierMock{}
+	verifier.On("VerificationSequence").Return(uint64(1))
+	verifier.On("VerifyProposal", mock.Anything).Return(nil, nil)
+	verifyViewInValue(verifier)
+	view := newCarryingView(4, carriedProposal, comm, verifier)
+	view.Decider = decider
+	view.InFlight = &bft.InFlightData{}
+	view.Start()
+	defer view.Abort()
+
+	require.NotNil(t, nextMessage(t, sent).GetPrepare())
+	view.HandleMessage(2, prepareFrom)
+	view.HandleMessage(3, prepareFrom)
+	require.NotNil(t, nextMessage(t, sent).GetCommit())
+
+	view.HandleMessage(2, commitFrom(2, 2))
+	view.HandleMessage(3, commitFrom(3, 1))
+	select {
+	case <-decided:
+		require.Fail(t, "the view decided with a commit of view 1")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	view.HandleMessage(1, commitFrom(1, 2))
+	select {
+	case signatures := <-decided:
+		signers := make([]uint64, 0, len(signatures))
+		for _, signature := range signatures {
+			signers = append(signers, signature.ID)
+		}
+		require.ElementsMatch(t, []uint64{1, 2, 4}, signers)
+	case <-time.After(time.Minute):
+		require.Fail(t, "the view did not decide")
+	}
+}
+
+// TestViewChecksTheViewOfPrevCommitSignatures makes sure that a follower accepts a proposal only if the previous commit
+// signatures in it are all of one view, in which the previous proposal could be committed: not before the view it was
+// proposed in, and not after the current view. If the previous decision was made before commit signatures covered the
+// view, its signatures can't be verified, and aren't, and so the blacklist stays the same.
+func TestViewChecksTheViewOfPrevCommitSignatures(t *testing.T) {
+	// The previous proposal was proposed in view 1, and the view is 3.
+	prevProposal := types.Proposal{
+		Payload:              []byte{1},
+		Metadata:             bft.MarshalOrPanic(&protos.ViewMetadata{LatestSequence: 0, ViewId: 1}),
+		VerificationSequence: 1,
+	}
+	withoutView := []*protos.Signature{{Signer: 1}, {Signer: 2}, {Signer: 3}}
+
+	for _, test := range []struct {
+		description        string
+		prevCommits        []*protos.Signature
+		withoutCommitView  bool
+		decisionsPerLeader uint64
+		blacklist          []uint64
+		accepted           bool
+	}{
+		{description: "one view", prevCommits: signaturesOfViews(2, 2, 2), accepted: true},
+		{description: "the view the previous proposal was proposed in", prevCommits: signaturesOfViews(1, 1, 1), accepted: true},
+		{description: "this view", prevCommits: signaturesOfViews(3, 3, 3), accepted: true},
+		{description: "two views", prevCommits: signaturesOfViews(1, 2, 2)},
+		{description: "before the previous proposal was proposed", prevCommits: signaturesOfViews(0, 0, 0)},
+		{description: "after this view", prevCommits: signaturesOfViews(4, 4, 4)},
+		{description: "signatures without a view", prevCommits: withoutView},
+		{
+			description:       "a previous decision made before commit signatures covered the view",
+			prevCommits:       withoutView,
+			withoutCommitView: true,
+			accepted:          true,
+		},
+		{
+			description:        "a previous decision made before commit signatures covered the view, with the same blacklist",
+			prevCommits:        withoutView,
+			withoutCommitView:  true,
+			decisionsPerLeader: 1,
+			accepted:           true,
+		},
+		{
+			description:        "a previous decision made before commit signatures covered the view, with another blacklist",
+			prevCommits:        withoutView,
+			withoutCommitView:  true,
+			decisionsPerLeader: 1,
+			blacklist:          []uint64{2},
+		},
+	} {
+		t.Run(test.description, func(t *testing.T) {
+			metadata := &protos.ViewMetadata{LatestSequence: 1, ViewId: 3, BlackList: test.blacklist}
+			if test.decisionsPerLeader > 0 {
+				metadata.PrevCommitSignatureDigest = bft.CommitSignaturesDigest(test.prevCommits)
+			}
+			newProposal := &protos.Proposal{Payload: []byte{2}, Metadata: bft.MarshalOrPanic(metadata), VerificationSequence: 1}
+			sent := make(chan *protos.Message, 10)
+			comm := &mocks.CommMock{}
+			comm.On("BroadcastConsensus", mock.Anything).Run(func(args mock.Arguments) {
+				sent <- args.Get(0).(*protos.Message)
+			})
+			complained := make(chan struct{}, 1)
+			fd := &mocks.FailureDetector{}
+			fd.On("Complain", mock.Anything, mock.Anything).Run(func(mock.Arguments) { complained <- struct{}{} })
+			synchronizer := &mocks.Synchronizer{}
+			synchronizer.On("Sync")
+			verifier := &mocks.VerifierMock{}
+			verifier.On("VerificationSequence").Return(uint64(1))
+			verifier.On("VerifyProposal", mock.Anything).Return(nil, nil)
+			verifyViewInValue(verifier)
+			checkpoint := &types.Checkpoint{}
+			if test.withoutCommitView {
+				checkpoint.SetDecision(types.Decision{Proposal: prevProposal})
+			} else {
+				checkpoint.Set(prevProposal, nil)
+			}
+			view := &bft.View{
+				RetrieveCheckpoint: checkpoint.Get,
+				WithoutCommitView:  checkpoint.WithoutCommitView,
+				DecisionsPerLeader: test.decisionsPerLeader,
+				State:              &bft.StateRecorder{},
+				Logger:             zap.NewNop().Sugar(),
+				N:                  4,
+				NodesList:          []uint64{1, 2, 3, 4},
+				LeaderID:           1,
+				SelfID:             2,
+				Quorum:             3,
+				Number:             3,
+				ProposalSequence:   1,
+				Comm:               comm,
+				Verifier:           verifier,
+				Sync:               synchronizer,
+				FailureDetector:    fd,
+				ViewSequences:      &atomic.Value{},
+				InMsgQSize:         40,
+				MetricsView:        api.NewMetricsView(&disabled.Provider{}),
+			}
+			view.Start()
+			defer view.Abort()
+
+			view.HandleMessage(1, &protos.Message{
+				Version: types.ProtocolVersion,
+				Content: &protos.Message_PrePrepare{PrePrepare: &protos.PrePrepare{
+					View: 3, Seq: 1, Proposal: newProposal, PrevCommitSignatures: test.prevCommits,
+				}},
+			})
+			select {
+			case m := <-sent:
+				require.True(t, test.accepted, "the follower accepted the proposal")
+				require.NotNil(t, m.GetPrepare())
+			case <-complained:
+				require.False(t, test.accepted, "the follower refused the proposal")
+			case <-time.After(time.Minute):
+				require.Fail(t, "the follower neither accepted nor refused the proposal")
+			}
+		})
+	}
+}
+
+// TestLeaderKeepsTheBlacklistAfterADecisionWithoutCommitView makes sure that a leader whose previous decision was made
+// before commit signatures covered the view proposes with the same blacklist, as the followers expect, since they
+// can't verify the previous commit signatures. Otherwise, after the view changes, it blacklists the skipped leaders.
+// Without rotation, the blacklist is empty.
+func TestLeaderKeepsTheBlacklistAfterADecisionWithoutCommitView(t *testing.T) {
+	prevProposal := types.Proposal{
+		Payload:              []byte{1},
+		Metadata:             bft.MarshalOrPanic(&protos.ViewMetadata{LatestSequence: 1, ViewId: 1, BlackList: []uint64{2}}),
+		VerificationSequence: 1,
+	}
+	for _, test := range []struct {
+		description        string
+		withoutCommitView  bool
+		decisionsPerLeader uint64
+		updated            bool
+		blacklist          []uint64
+	}{
+		{description: "a previous decision with a commit view", decisionsPerLeader: 1, updated: true},
+		{description: "a previous decision without a commit view", withoutCommitView: true, decisionsPerLeader: 1, blacklist: []uint64{2}},
+		{description: "a previous decision without a commit view, and no rotation", withoutCommitView: true},
+	} {
+		t.Run(test.description, func(t *testing.T) {
+			checkpoint := &types.Checkpoint{}
+			if test.withoutCommitView {
+				checkpoint.SetDecision(types.Decision{Proposal: prevProposal})
+			} else {
+				checkpoint.Set(prevProposal, nil)
+			}
+			verifier := &mocks.VerifierMock{}
+			verifier.On("VerificationSequence").Return(uint64(1))
+			view := &bft.View{
+				RetrieveCheckpoint: checkpoint.Get,
+				WithoutCommitView:  checkpoint.WithoutCommitView,
+				DecisionsPerLeader: test.decisionsPerLeader,
+				Logger:             zap.NewNop().Sugar(),
+				N:                  4,
+				NodesList:          []uint64{1, 2, 3, 4},
+				LeaderID:           4,
+				SelfID:             4,
+				Number:             3,
+				ProposalSequence:   2,
+				Verifier:           verifier,
+				MetricsBlacklist:   api.NewMetricsBlacklist(&disabled.Provider{}),
+			}
+			metadata := &protos.ViewMetadata{}
+			require.NoError(t, proto.Unmarshal(view.GetMetadata(), metadata))
+			if test.updated {
+				require.NotEqual(t, []uint64{2}, metadata.GetBlackList())
+			} else {
+				require.Equal(t, test.blacklist, metadata.GetBlackList())
+			}
+		})
+	}
+}
+
 // TestViewCountsTheProposalAfterACarriedOne makes sure that after deciding a carried proposal, which doesn't count in
 // the view, the view accepts the leader's next proposal with no decisions in the view, and counts it.
 func TestViewCountsTheProposalAfterACarriedOne(t *testing.T) {
@@ -1910,7 +2173,7 @@ func TestViewCountsTheProposalAfterACarriedOne(t *testing.T) {
 	verifier := &mocks.VerifierMock{}
 	verifier.On("VerificationSequence").Return(uint64(1))
 	verifier.On("VerifyProposal", mock.Anything).Return(nil, nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(2), nil, nil)
 	view := newCarryingView(4, carriedProposal, comm, verifier)
 	view.Decider = decider
 	view.Start()
