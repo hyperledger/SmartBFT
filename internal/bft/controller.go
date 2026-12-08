@@ -996,7 +996,7 @@ func (c *Controller) sync() (viewNum uint64, seq uint64, decisions uint64, carri
 	if advanced {
 		c.Logger.Infof("Synchronizer returned with sequence %d while the controller is at sequence %d", latestDecisionSeq, controllerSequence)
 		c.Logger.Debugf("Node %d is setting the checkpoint after sync returned with view %d and seq %d", c.ID, latestDecisionViewNum, latestDecisionSeq)
-		c.Checkpoint.Set(latestDecision.Proposal, latestDecision.Signatures)
+		c.Checkpoint.SetDecision(latestDecision)
 		c.verificationSequence.Store(uint64(latestDecision.Proposal.VerificationSequence))
 		newProposalSequence = latestDecisionSeq + 1
 		// A decision of an earlier view than the controller's, made before the view changed or carried into it,
@@ -1454,7 +1454,7 @@ func (med *MutuallyExclusiveDeliver) Deliver(proposal types.Proposal, signature 
 		med.C.Logger.Infof("Attempted to deliver block %d via view change but meanwhile view change already synced to seq %d, "+
 			"returning result from sync", pendingProposalMetadata.GetLatestSequence(), latest)
 		syncResult := med.C.Synchronizer.Sync()
-		med.C.Checkpoint.Set(syncResult.Latest.Proposal, syncResult.Latest.Signatures)
+		med.C.Checkpoint.SetDecision(syncResult.Latest)
 		return types.Reconfig{
 			CurrentNodes:     syncResult.Reconfig.CurrentNodes,
 			InLatestDecision: syncResult.Reconfig.InReplicatedDecisions,

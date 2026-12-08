@@ -752,10 +752,11 @@ func ValidateLastDecision(vd *protos.ViewData, quorum int, n uint64, verifier ap
 		return 0, fmt.Errorf("there are only %d last decision signatures", numSigs)
 	}
 	nodesMap := make(map[uint64]struct{}, n)
-	validSig := 0
-	for _, sig := range vd.GetLastDecisionSignatures() {
+	var certificateView uint64
+	for i, sig := range vd.GetLastDecisionSignatures() {
 		if _, exist := nodesMap[sig.GetSigner()]; exist {
-			continue // seen signature from this node already
+			// The signatures are delivered as they are, so a repeated one would not be checked to be of the same view.
+			return 0, fmt.Errorf("last decision has more than one signature of %d", sig.GetSigner())
 		}
 		nodesMap[sig.GetSigner()] = struct{}{}
 		signature := types.Signature{
@@ -769,13 +770,22 @@ func ValidateLastDecision(vd *protos.ViewData, quorum int, n uint64, verifier ap
 			Metadata:             vd.GetLastDecision().GetMetadata(),
 			VerificationSequence: int64(vd.GetLastDecision().GetVerificationSequence()),
 		}
-		if _, _, err = verifier.VerifyConsenterSig(signature, proposal); err != nil {
+		var commitView uint64
+		if commitView, _, err = verifier.VerifyConsenterSig(signature, proposal); err != nil {
 			return 0, fmt.Errorf("last decision signature is invalid, error: %w", err)
 		}
-		validSig++
+		// The signatures are all of one view, in which the decision could be committed: not before the view it was
+		// proposed in, and before the next view.
+		if i == 0 {
+			certificateView = commitView
+		}
+		if commitView != certificateView {
+			return 0, fmt.Errorf("last decision signature of %d is of view %d, while an earlier one is of view %d", sig.GetSigner(), commitView, certificateView)
+		}
 	}
-	if validSig < quorum {
-		return 0, fmt.Errorf("there are only %d valid last decision signatures", validSig)
+	if certificateView < md.GetViewId() || certificateView >= vd.GetNextView() {
+		return 0, fmt.Errorf("last decision signatures are of view %d, but the decision was proposed in view %d and the next view is %d",
+			certificateView, md.GetViewId(), vd.GetNextView())
 	}
 	return md.GetLatestSequence(), nil
 }

@@ -42,7 +42,8 @@ type Consensus struct {
 	Metadata           *protos.ViewMetadata
 	LastProposal       types.Proposal
 	LastSignatures     []types.Signature
-	// LastCommitView is the view LastSignatures were made in, as in Decision.CommitView.
+	// LastCommitView is the view LastSignatures were made in, as in Decision.CommitView. Nil means they don't include
+	// one, so SmartBFT doesn't verify them in the next proposal, and keeps the blacklist.
 	LastCommitView    *uint64
 	Scheduler         <-chan time.Time
 	ViewChangerTicker <-chan time.Time
@@ -143,7 +144,7 @@ func (c *Consensus) Start() error {
 	}
 
 	c.checkpoint = &types.Checkpoint{}
-	c.checkpoint.Set(c.LastProposal, c.LastSignatures)
+	c.checkpoint.SetDecision(types.Decision{Proposal: c.LastProposal, CommitView: c.LastCommitView, Signatures: c.LastSignatures})
 
 	c.createComponents()
 	opts := algorithm.PoolOptions{

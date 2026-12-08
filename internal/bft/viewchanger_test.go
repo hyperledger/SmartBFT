@@ -1539,6 +1539,8 @@ func TestInFlightProposalInViewData(t *testing.T) {
 }
 
 func TestValidateLastDecision(t *testing.T) {
+	proposedInView1 := bft.MarshalOrPanic(&protos.ViewMetadata{LatestSequence: 1, ViewId: 1})
+
 	for _, test := range []struct {
 		description  string
 		viewData     *protos.ViewData
@@ -1631,6 +1633,54 @@ func TestValidateLastDecision(t *testing.T) {
 			},
 			valid:    true,
 			sequence: 1,
+		},
+		{
+			description: "signatures of different views",
+			viewData: &protos.ViewData{
+				NextView:               3,
+				LastDecision:           &protos.Proposal{Metadata: metadata},
+				LastDecisionSignatures: signaturesOfViews(1, 1, 2),
+			},
+			mutateVerify: verifyViewInValue,
+		},
+		{
+			description: "signatures of the next view",
+			viewData: &protos.ViewData{
+				NextView:               3,
+				LastDecision:           &protos.Proposal{Metadata: metadata},
+				LastDecisionSignatures: signaturesOfViews(3, 3, 3),
+			},
+			mutateVerify: verifyViewInValue,
+		},
+		{
+			description: "signatures of a view before the decision was proposed",
+			viewData: &protos.ViewData{
+				NextView:               3,
+				LastDecision:           &protos.Proposal{Metadata: proposedInView1},
+				LastDecisionSignatures: signaturesOfViews(0, 0, 0),
+			},
+			mutateVerify: verifyViewInValue,
+		},
+		{
+			description: "a repeated signer, of another view",
+			viewData: &protos.ViewData{
+				NextView:     3,
+				LastDecision: &protos.Proposal{Metadata: metadata},
+				LastDecisionSignatures: append(signaturesOfViews(2, 2, 2),
+					&protos.Signature{Signer: 1, Value: []byte{1}}),
+			},
+			mutateVerify: verifyViewInValue,
+		},
+		{
+			description: "a carried decision, with signatures of a later view than it was proposed in",
+			viewData: &protos.ViewData{
+				NextView:               3,
+				LastDecision:           &protos.Proposal{Metadata: proposedInView1},
+				LastDecisionSignatures: signaturesOfViews(2, 2, 2),
+			},
+			mutateVerify: verifyViewInValue,
+			valid:        true,
+			sequence:     1,
 		},
 	} {
 		t.Run(test.description, func(t *testing.T) {

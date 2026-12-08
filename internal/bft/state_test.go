@@ -259,6 +259,9 @@ func TestStateRestore(t *testing.T) {
 
 			verifier := &mocks.VerifierMock{}
 			verifier.On("RequestsFromProposal", mock.Anything).Return(nil)
+			verifier.On("AuxiliaryData", mock.Anything).Return(nil)
+			signer := &mocks.SignerMock{}
+			signer.On("SignProposal", mock.Anything, mock.Anything).Return(&types.Signature{})
 			viewNumber := testCase.viewNumberInitializedWith
 			if viewNumber == 0 {
 				viewNumber = 300
@@ -268,6 +271,7 @@ func TestStateRestore(t *testing.T) {
 				ProposalSequence: testCase.proposalSeqViewInitializedWith,
 				MetricsView:      api.NewMetricsView(&disabled.Provider{}),
 				Verifier:         verifier,
+				Signer:           signer,
 			}
 
 			err = state.Restore(view)
@@ -275,6 +279,13 @@ func TestStateRestore(t *testing.T) {
 			if testCase.expectedError == "" {
 				require.NoError(t, err)
 				require.Equal(t, testCase.expectedPhase, view.Phase)
+				if testCase.expectedPhase == bft.PREPARED {
+					// The view signs the commit again, in the view it is restored in.
+					signer.AssertCalled(t, "SignProposal", types.ProposalInView{
+						Proposal:   *testCase.expectedInFlightProposal,
+						CommitView: testCase.expectedViewNumber,
+					}, mock.Anything)
+				}
 				require.Equal(t, testCase.expectedViewNumber, view.Number)
 				require.Equal(t, testCase.expectedProposalSeq, view.ProposalSequence)
 				require.Equal(t, testCase.expectedInFlightProposal, state.InFlightProposal.InFlightProposal())
@@ -742,11 +753,15 @@ func TestRestoreDecisionsOfACarriedProposal(t *testing.T) {
 			}
 			verifier := &mocks.VerifierMock{}
 			verifier.On("RequestsFromProposal", mock.Anything).Return(nil)
+			verifier.On("AuxiliaryData", mock.Anything).Return(nil)
+			signer := &mocks.SignerMock{}
+			signer.On("SignProposal", mock.Anything, mock.Anything).Return(&types.Signature{})
 			view := &bft.View{
 				Number:           6,
 				ProposalSequence: 11,
 				MetricsView:      api.NewMetricsView(&disabled.Provider{}),
 				Verifier:         verifier,
+				Signer:           signer,
 			}
 			require.NoError(t, state.Restore(view))
 			require.Equal(t, test.expectedView, view.Number)

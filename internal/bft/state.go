@@ -405,13 +405,11 @@ func (ps *PersistedState) recoverPrepared(lastPersistedMessage *protos.Message, 
 	}
 	v.DecisionsInView = decisionsInView(prePrepareFromWAL, md)
 
-	// Restore signature
-	signatureInLastSentCommit := v.lastBroadcastSent.GetCommit().GetSignature()
-	v.myProposalSig = &types.Signature{
-		ID:    signatureInLastSentCommit.GetSigner(),
-		Msg:   signatureInLastSentCommit.GetMsg(),
-		Value: signatureInLastSentCommit.GetValue(),
-	}
+	// Sign the commit again rather than restore its signature, since a commit saved before commit signatures covered
+	// the view has a signature without it, and the signatures of a decision must all include its view.
+	commit := proto.Clone(v.lastBroadcastSent).(*protos.Message)
+	commit.GetCommit().Signature = v.signCommit(inFlightProposal, v.Verifier.AuxiliaryData(commit.GetCommit().GetSignature().GetMsg()))
+	v.lastBroadcastSent = commit
 
 	ps.Logger.Infof("Restored proposal with sequence %d", prePrepareFromWAL.GetSeq())
 	return nil

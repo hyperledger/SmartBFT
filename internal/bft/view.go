@@ -73,6 +73,9 @@ type View struct {
 	// Configuration
 	DecisionsPerLeader uint64
 	RetrieveCheckpoint CheckpointRetriever
+	// WithoutCommitView returns whether the last decision was decided before commit signatures covered the
+	// view (Checkpoint.WithoutCommitView). Nil means it wasn't.
+	WithoutCommitView  func() bool
 	SelfID             uint64
 	N                  uint64
 	NodesList          []uint64
@@ -511,21 +514,15 @@ func (v *View) processPrepares() Phase {
 		v.Logger.Panicf("Failed marshaling prepares from: %v", err)
 	}
 
-	v.myProposalSig = v.Signer.SignProposal(types.ProposalInView{Proposal: *proposal, CommitView: v.Number}, prpFromRaw)
-
 	seq := v.ProposalSequence
 
 	commitMsg := &protos.Message{
 		Content: &protos.Message_Commit{
 			Commit: &protos.Commit{
-				View:   v.Number,
-				Digest: expectedDigest,
-				Seq:    seq,
-				Signature: &protos.Signature{
-					Signer: v.myProposalSig.ID,
-					Value:  v.myProposalSig.Value,
-					Msg:    v.myProposalSig.Msg,
-				},
+				View:      v.Number,
+				Digest:    expectedDigest,
+				Seq:       seq,
+				Signature: v.signCommit(*proposal, prpFromRaw),
 			},
 		},
 	}
@@ -672,9 +669,8 @@ func (v *View) verifyPrevCommitSignatures(prevCommitSignatures []*protos.Signatu
 	}
 
 	v.Logger.Debugf("Previous proposal verification sequence: %d, current verification sequence: %d", prevPropRaw.GetVerificationSequence(), currVerificationSeq)
-	if prevPropRaw.GetVerificationSequence() != currVerificationSeq {
-		v.Logger.Infof("Skipping verifying prev commit signatures due to verification sequence advancing from %d to %d",
-			prevPropRaw.GetVerificationSequence(), currVerificationSeq)
+	if reason := v.prevCommitsUnverifiable(prevPropRaw.GetVerificationSequence(), currVerificationSeq); reason != "" {
+		v.Logger.Infof("Skipping verifying prev commit signatures, since %s", reason)
 		return nil, nil
 	}
 
@@ -687,9 +683,11 @@ func (v *View) verifyPrevCommitSignatures(prevCommitSignatures []*protos.Signatu
 		Header:               prevPropRaw.GetHeader(),
 	}
 
-	// All previous commit signatures should be verifiable
-	for _, sig := range prevCommitSignatures {
-		_, aux, err := v.Verifier.VerifyConsenterSig(types.Signature{
+	// All previous commit signatures should be verifiable, and of one view, in which the previous proposal could be
+	// committed: not before the view it was proposed in, and not after this view.
+	var certificateView uint64
+	for i, sig := range prevCommitSignatures {
+		commitView, aux, err := v.Verifier.VerifyConsenterSig(types.Signature{
 			ID:    sig.GetSigner(),
 			Msg:   sig.GetMsg(),
 			Value: sig.GetValue(),
@@ -697,11 +695,21 @@ func (v *View) verifyPrevCommitSignatures(prevCommitSignatures []*protos.Signatu
 		if err != nil {
 			return nil, fmt.Errorf("failed verifying consenter signature of %d: %w", sig.GetSigner(), err)
 		}
+		if i == 0 {
+			certificateView = commitView
+		}
+		if commitView != certificateView {
+			return nil, fmt.Errorf("the consenter signature of %d is of view %d, while an earlier one is of view %d", sig.GetSigner(), commitView, certificateView)
+		}
 		prpf := &protos.PreparesFrom{}
 		if err = proto.Unmarshal(aux, prpf); err != nil {
 			return nil, fmt.Errorf("failed unmarshaling auxiliary input from %d: %w", sig.GetSigner(), err)
 		}
 		prepareAcknowledgements[sig.GetSigner()] = prpf
+	}
+	if len(prevCommitSignatures) > 0 && (certificateView < prevProposalMetadata.GetViewId() || certificateView > v.Number) {
+		return nil, fmt.Errorf("the consenter signatures are of view %d, but the previous proposal was proposed in view %d and this is view %d",
+			certificateView, prevProposalMetadata.GetViewId(), v.Number)
 	}
 
 	return prepareAcknowledgements, nil
@@ -724,22 +732,11 @@ func (v *View) verifyBlacklist(prevCommitSignatures []*protos.Signature, currVer
 	}
 
 	v.Logger.Debugf("Previous proposal verification sequence: %d, current verification sequence: %d", prevPropRaw.GetVerificationSequence(), currVerificationSeq)
-	if prevPropRaw.GetVerificationSequence() != currVerificationSeq {
-		// If there has been a reconfiguration, black list should remain the same
+	if reason := v.blacklistKept(prevPropRaw.GetVerificationSequence(), currVerificationSeq); reason != "" {
 		if !slices.Equal(prevProposalMetadata.GetBlackList(), pendingBlacklist) {
-			return fmt.Errorf("blacklist changed (%v --> %v) during reconfiguration", prevProposalMetadata.GetBlackList(), pendingBlacklist)
+			return fmt.Errorf("blacklist changed (%v --> %v), but it stays the same since %s", prevProposalMetadata.GetBlackList(), pendingBlacklist, reason)
 		}
-		v.Logger.Infof("Skipping verifying prev commits due to verification sequence advancing from %d to %d",
-			prevPropRaw.GetVerificationSequence(), currVerificationSeq)
-		return nil
-	}
-
-	if v.MembershipNotifier != nil && v.MembershipNotifier.MembershipChange() {
-		// If there has been a membership change, black list should remain the same
-		if !slices.Equal(prevProposalMetadata.GetBlackList(), pendingBlacklist) {
-			return fmt.Errorf("blacklist changed (%v --> %v) during membership change", prevProposalMetadata.GetBlackList(), pendingBlacklist)
-		}
-		v.Logger.Infof("Skipping verifying prev commits due to membership change")
+		v.Logger.Infof("Skipping verifying prev commits, since %s", reason)
 		return nil
 	}
 
@@ -892,13 +889,18 @@ func (vv *voteVerifier) verifyVote(vote *protos.Message) {
 		return
 	}
 
-	_, _, err := vv.v.Verifier.VerifyConsenterSig(types.Signature{
+	commitView, _, err := vv.v.Verifier.VerifyConsenterSig(types.Signature{
 		ID:    commit.GetSignature().GetSigner(),
 		Value: commit.GetSignature().GetValue(),
 		Msg:   commit.GetSignature().GetMsg(),
 	}, *vv.proposal)
 	if err != nil {
 		vv.v.Logger.Warnf("Couldn't verify %d's signature: %v", commit.GetSignature().GetSigner(), err)
+		return
+	}
+	// The signatures of a decision are all of the view that decides it.
+	if commitView != vv.v.Number {
+		vv.v.Logger.Warnf("%d's signature is of view %d, but this is view %d", commit.GetSignature().GetSigner(), commitView, vv.v.Number)
 		return
 	}
 
@@ -1011,26 +1013,38 @@ func (v *View) GetMetadata() []byte {
 }
 
 func (v *View) metadataWithUpdatedBlacklist(metadata *protos.ViewMetadata, verificationSeq uint64, prevProp *protos.Proposal, prevSigs []*protos.Signature) *protos.ViewMetadata {
-	var membershipChange bool
-	if v.MembershipNotifier != nil {
-		membershipChange = v.MembershipNotifier.MembershipChange()
-	}
-
-	if verificationSeq == prevProp.GetVerificationSequence() && !membershipChange {
+	// Without rotation the blacklist is empty, which updateBlacklistMetadata sets.
+	reason := v.blacklistKept(prevProp.GetVerificationSequence(), verificationSeq)
+	if v.DecisionsPerLeader == 0 || reason == "" {
 		v.Logger.Debugf("Proposing proposal %d with verification sequence of %d and %d commit signatures",
 			v.ProposalSequence, verificationSeq, len(prevSigs))
 		return v.updateBlacklistMetadata(metadata, prevSigs, prevProp.GetMetadata())
 	}
-
-	if verificationSeq != prevProp.GetVerificationSequence() {
-		v.Logger.Infof("Skipping updating blacklist due to verification sequence changing from %d to %d",
-			prevProp.GetVerificationSequence(), verificationSeq)
-	}
-	if membershipChange {
-		v.Logger.Infof("Skipping updating blacklist due to membership change")
-	}
-
+	v.Logger.Infof("Skipping updating blacklist, since %s", reason)
 	return metadata
+}
+
+// prevCommitsUnverifiable returns why the previous commit signatures in a proposal can't be verified, or "" if they
+// can. The leader and the followers both keep the blacklist then, since it is updated from those signatures.
+func (v *View) prevCommitsUnverifiable(prevVerificationSeq, verificationSeq uint64) string {
+	if prevVerificationSeq != verificationSeq {
+		return fmt.Sprintf("the verification sequence advanced from %d to %d", prevVerificationSeq, verificationSeq)
+	}
+	if v.lastDecisionWithoutCommitView() {
+		return "the previous decision was made before commit signatures covered the view"
+	}
+	return ""
+}
+
+// blacklistKept returns why the blacklist of a proposal stays as in the previous one, or "" if it is updated.
+func (v *View) blacklistKept(prevVerificationSeq, verificationSeq uint64) string {
+	if reason := v.prevCommitsUnverifiable(prevVerificationSeq, verificationSeq); reason != "" {
+		return reason
+	}
+	if v.MembershipNotifier != nil && v.MembershipNotifier.MembershipChange() {
+		return "there was a membership change"
+	}
+	return ""
 }
 
 // Propose broadcasts a prePrepare message with the given proposal
@@ -1171,6 +1185,20 @@ func (v *View) updateBlacklistMetadata(metadata *protos.ViewMetadata, prevSigs [
 	}
 	metadata.BlackList = blacklist.computeUpdate()
 	return metadata
+}
+
+// signCommit signs the commit of the given proposal in this view, and returns the signature for the commit message.
+func (v *View) signCommit(proposal types.Proposal, auxiliaryInput []byte) *protos.Signature {
+	v.myProposalSig = v.Signer.SignProposal(types.ProposalInView{Proposal: proposal, CommitView: v.Number}, auxiliaryInput)
+	return &protos.Signature{
+		Signer: v.myProposalSig.ID,
+		Value:  v.myProposalSig.Value,
+		Msg:    v.myProposalSig.Msg,
+	}
+}
+
+func (v *View) lastDecisionWithoutCommitView() bool {
+	return v.WithoutCommitView != nil && v.WithoutCommitView()
 }
 
 func (v *View) blacklistingSupported(f int, myLastCommitSignatures []*protos.Signature) bool {
