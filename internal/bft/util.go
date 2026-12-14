@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -314,6 +315,25 @@ func certifiedSignatures(signatures []*protos.Signature, proposal types.Proposal
 		aux[v.signature.GetSigner()] = v.aux
 	}
 	return certified, aux, nil
+}
+
+// receivedCertifiedSignatures is certifiedSignatures for a certificate another node sent, which bounds how many
+// signatures it verifies: signatures of signers that aren't among the given nodes are dropped without verifying them,
+// and a certificate with more than two signatures for each of the nodes is rejected without verifying any. A
+// certificate whose signatures are all certified has at most one of each node. One may have more only if its decision
+// is of another verification sequence, such as a reconfiguration, whose signatures a node keeps as they are, and if
+// more than twice the nodes are added to it, the node that it is sent to doesn't take the decision and syncs instead.
+func receivedCertifiedSignatures(signatures []*protos.Signature, nodes []uint64, proposal types.Proposal, quorum int, minView uint64, verifier api.Verifier) ([]*protos.Signature, map[uint64][]byte, error) {
+	if len(signatures) > 2*len(nodes) {
+		return nil, nil, fmt.Errorf("there are %d signatures, more than twice the %d nodes", len(signatures), len(nodes))
+	}
+	members := make([]*protos.Signature, 0, len(signatures))
+	for _, sig := range signatures {
+		if slices.Contains(nodes, sig.GetSigner()) {
+			members = append(members, sig)
+		}
+	}
+	return certifiedSignatures(members, proposal, quorum, minView, verifier)
 }
 
 // signaturesFromProto returns the signatures in the given messages.

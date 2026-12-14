@@ -688,10 +688,10 @@ func (v *View) verifyPrevCommitSignatures(prevCommitSignatures []*protos.Signatu
 	}
 
 	// The prepare acknowledgements, and so the blacklist, are of the signatures that make the previous decision's
-	// certificate valid (certifiedSignatures). They are of a view in which the previous proposal could be committed:
+	// certificate valid (receivedCertifiedSignatures). They are of a view in which the previous proposal could be committed:
 	// not before the view it was proposed in. It may be after this view, if the leader's view is behind the view its
 	// decision was committed in.
-	_, aux, err := certifiedSignatures(prevCommitSignatures, prevProp, v.Quorum, prevProposalMetadata.GetViewId(), v.Verifier)
+	_, aux, err := receivedCertifiedSignatures(prevCommitSignatures, v.NodesList, prevProp, v.Quorum, prevProposalMetadata.GetViewId(), v.Verifier)
 	if err != nil {
 		return nil, fmt.Errorf("the previous commit signatures are invalid: %w", err)
 	}
@@ -733,10 +733,18 @@ func (v *View) verifyBlacklist(currVerificationSeq uint64, pendingBlacklist []ui
 
 	_, f := computeQuorum(v.N)
 
-	// There is an acknowledgement of each signer of the previous commit signatures that make the certificate valid.
-	if v.blacklistingSupported(f, myLastCommitSignatures) && len(prepareAcknowledgements) < len(myLastCommitSignatures) {
+	// There is an acknowledgement of each signer of the previous commit signatures that make the certificate valid,
+	// which are of the nodes (receivedCertifiedSignatures), so only the signatures of the nodes in the checkpoint count.
+	// After a reconfiguration, the checkpoint can have a signature of a node that was removed.
+	myNodesSignatures := 0
+	for _, sig := range myLastCommitSignatures {
+		if slices.Contains(v.NodesList, sig.GetSigner()) {
+			myNodesSignatures++
+		}
+	}
+	if v.blacklistingSupported(f, myLastCommitSignatures) && len(prepareAcknowledgements) < myNodesSignatures {
 		return fmt.Errorf("only %d out of %d required previous commits is included in pre-prepare",
-			len(prepareAcknowledgements), len(myLastCommitSignatures))
+			len(prepareAcknowledgements), myNodesSignatures)
 	}
 
 	// We previously verified the previous commit signatures, now we need to ensure that the blacklist

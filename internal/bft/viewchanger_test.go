@@ -6,6 +6,7 @@
 package bft_test
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"slices"
@@ -1794,7 +1795,7 @@ func TestValidateLastDecision(t *testing.T) {
 		t.Run(test.description, func(t *testing.T) {
 			verifier := &mocks.VerifierMock{}
 			test.mutateVerify(verifier)
-			seq, signatures, err := bft.ValidateLastDecision(test.viewData, 3, verifier)
+			seq, signatures, err := bft.ValidateLastDecision(test.viewData, 3, []uint64{0, 1, 2, 3, 4}, verifier)
 			if test.valid {
 				require.NoError(t, err)
 			} else {
@@ -1804,6 +1805,103 @@ func TestValidateLastDecision(t *testing.T) {
 			require.Equal(t, typedSignatures(test.certified), signatures)
 		})
 	}
+}
+
+// TestValidateLastDecisionBoundsTheVerifications makes sure that validating a last decision another node sent verifies
+// at most two signatures for each node: signers that aren't nodes aren't verified, and a certificate with more
+// signatures is rejected before any is verified.
+func TestValidateLastDecisionBoundsTheVerifications(t *testing.T) {
+	nodes := []uint64{1, 2, 3, 4}
+	valid := func(signers ...uint64) []*protos.Signature {
+		signatures := make([]*protos.Signature, 0, len(signers))
+		for _, signer := range signers {
+			signatures = append(signatures, &protos.Signature{Signer: signer, Value: []byte("ok")})
+		}
+		return signatures
+	}
+	junk := func(count int) []*protos.Signature {
+		signatures := make([]*protos.Signature, 0, count)
+		for range count {
+			signatures = append(signatures, &protos.Signature{Signer: 1, Value: []byte("junk")})
+		}
+		return signatures
+	}
+	concat := func(lists ...[]*protos.Signature) []*protos.Signature {
+		var signatures []*protos.Signature
+		for _, list := range lists {
+			signatures = append(signatures, list...)
+		}
+		return signatures
+	}
+
+	for _, test := range []struct {
+		description   string
+		signatures    []*protos.Signature
+		certified     []*protos.Signature
+		verifications int64
+	}{
+		{
+			description:   "a quorum, and a few signatures that don't verify",
+			signatures:    concat(junk(1), valid(1, 2, 3), junk(2)),
+			certified:     valid(1, 2, 3),
+			verifications: 6,
+		},
+		{
+			description: "a quorum, and more signatures than twice the nodes",
+			signatures:  concat(junk(500), valid(1, 2, 3), junk(500)),
+		},
+		{
+			description:   "a quorum, and signers that aren't nodes",
+			signatures:    valid(1, 2, 3, 9, 10),
+			certified:     valid(1, 2, 3),
+			verifications: 3,
+		},
+		{
+			description:   "a quorum only with signers that aren't nodes",
+			signatures:    valid(1, 2, 9),
+			verifications: 2,
+		},
+	} {
+		t.Run(test.description, func(t *testing.T) {
+			vd := &protos.ViewData{
+				NextView:               5,
+				LastDecision:           &protos.Proposal{Metadata: bft.MarshalOrPanic(&protos.ViewMetadata{LatestSequence: 20, ViewId: 3})},
+				LastDecisionSignatures: test.signatures,
+			}
+			verifier := &countingVerifier{}
+			_, signatures, err := bft.ValidateLastDecision(vd, 3, nodes, verifier)
+			if test.certified != nil {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+			require.Equal(t, typedSignatures(test.certified), signatures)
+			require.Equal(t, test.verifications, verifier.calls.Load())
+		})
+	}
+}
+
+// countingVerifier verifies a signature whose value is "ok" as of view 3, and counts the signatures it verifies.
+type countingVerifier struct {
+	calls atomic.Int64
+}
+
+func (*countingVerifier) VerifyProposal(types.Proposal) ([]types.RequestInfo, error) { return nil, nil }
+
+func (*countingVerifier) VerifyRequest([]byte) (types.RequestInfo, error) {
+	return types.RequestInfo{}, nil
+}
+func (*countingVerifier) VerifySignature(types.Signature) error                   { return nil }
+func (*countingVerifier) VerificationSequence() uint64                            { return 0 }
+func (*countingVerifier) RequestsFromProposal(types.Proposal) []types.RequestInfo { return nil }
+func (*countingVerifier) AuxiliaryData([]byte) []byte                             { return nil }
+
+func (c *countingVerifier) VerifyConsenterSig(signature types.Signature, _ types.Proposal) (uint64, []byte, error) {
+	c.calls.Add(1)
+	if bytes.Equal(signature.Value, []byte("ok")) {
+		return 3, nil, nil
+	}
+	return 0, nil, errors.New("bad signature")
 }
 
 func TestValidateInFlight(t *testing.T) {

@@ -670,7 +670,7 @@ func (v *ViewChanger) checkLastDecision(svd *protos.SignedViewData, sender uint6
 
 	// This node is one sequence behind, validate the last decision and deliver
 
-	_, signatures, err := ValidateLastDecision(vd, v.quorum, v.Verifier)
+	_, signatures, err := ValidateLastDecision(vd, v.quorum, v.NodesList, v.Verifier)
 	if err != nil {
 		v.Logger.Warnf("Node %d got %s from %d, but the last decision is invalid, reason: %v", v.SelfID, signedViewDataToString(svd), sender, err)
 		return false, 0
@@ -723,8 +723,8 @@ func (v *ViewChanger) extractCurrentSequence() (uint64, *protos.Proposal) {
 }
 
 // ValidateLastDecision validates the given decision, and returns its sequence and the signatures that make it valid
-// (certifiedSignatures), which are the ones to deliver.
-func ValidateLastDecision(vd *protos.ViewData, quorum int, verifier api.Verifier) (lastSequence uint64, signatures []types.Signature, err error) {
+// (receivedCertifiedSignatures), which are the ones to deliver.
+func ValidateLastDecision(vd *protos.ViewData, quorum int, nodes []uint64, verifier api.Verifier) (lastSequence uint64, signatures []types.Signature, err error) {
 	if vd.GetLastDecision() == nil {
 		return 0, nil, errors.New("the last decision is not set")
 	}
@@ -741,7 +741,7 @@ func ValidateLastDecision(vd *protos.ViewData, quorum int, verifier api.Verifier
 	}
 	// The signatures are of a view in which the decision could be committed: not before the view it was proposed in.
 	// It may be the next view or later, if the node's view is behind the view its decision was committed in.
-	certified, _, err := certifiedSignatures(vd.GetLastDecisionSignatures(), proposalFromProto(vd.GetLastDecision()), quorum, md.GetViewId(), verifier)
+	certified, _, err := receivedCertifiedSignatures(vd.GetLastDecisionSignatures(), nodes, proposalFromProto(vd.GetLastDecision()), quorum, md.GetViewId(), verifier)
 	if err != nil {
 		return 0, nil, fmt.Errorf("last decision signatures are invalid: %w", err)
 	}
@@ -1083,7 +1083,7 @@ func (v *ViewChanger) validateNewViewMsg(msg *protos.NewView) (valid bool, sync 
 			return false, false, false, nil
 		}
 
-		_, signatures, err := ValidateLastDecision(vd, v.quorum, v.Verifier)
+		_, signatures, err := ValidateLastDecision(vd, v.quorum, v.NodesList, v.Verifier)
 		if err != nil {
 			v.Logger.Warnf("Node %d is processing newView message, but the last decision of %s is invalid, reason: %v", v.SelfID, signedViewDataToString(svd), err)
 			return false, false, false, nil

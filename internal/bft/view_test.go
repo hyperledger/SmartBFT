@@ -1983,11 +1983,19 @@ func TestViewChecksTheViewOfPrevCommitSignatures(t *testing.T) {
 		{Signer: 4, Value: []byte{4}, Msg: preparesFrom(4)},
 	}
 	inThisViewBlacklisting4 := &protos.ViewMetadata{LatestSequence: 0, ViewId: 3, BlackList: []uint64{4}}
+	// The previous decision was made before node 9 was removed, and this node's checkpoint has its signature.
+	withARemovedNode := []types.Signature{
+		{ID: 1, Value: []byte{3}, Msg: preparesFrom(1)},
+		{ID: 2, Value: []byte{3}, Msg: preparesFrom(1)},
+		{ID: 3, Value: []byte{3}, Msg: preparesFrom(1)},
+		{ID: 9, Value: []byte{3}, Msg: preparesFrom(1)},
+	}
 
 	for _, test := range []struct {
 		description        string
 		prevMetadata       *protos.ViewMetadata
 		prevCommits        []*protos.Signature
+		checkpointSigs     []types.Signature
 		withoutCommitView  bool
 		decisionsPerLeader uint64
 		blacklist          []uint64
@@ -2004,6 +2012,14 @@ func TestViewChecksTheViewOfPrevCommitSignatures(t *testing.T) {
 		{description: "a quorum, and a repeated signer", prevCommits: append(signaturesOfViews(2, 2, 2), &protos.Signature{Signer: 1, Value: []byte{2, 1}}), accepted: true},
 		{description: "a quorum, and a signature of another view", prevCommits: signaturesOfViews(2, 2, 2, 1), accepted: true},
 		{
+			description: "a quorum, and more signatures than twice the nodes",
+			prevCommits: append(signaturesOfViews(2, 2, 2), signaturesOfViews(1, 1, 1, 1, 1, 1)...),
+		},
+		{
+			description: "a quorum only with a signer that isn't a node",
+			prevCommits: append(signaturesOfViews(2, 2), &protos.Signature{Signer: 9, Value: []byte{2}}),
+		},
+		{
 			description: "fewer than a quorum once a repeated signer is dropped",
 			prevCommits: append(signaturesOfViews(2, 2), &protos.Signature{Signer: 1, Value: []byte{2}}),
 		},
@@ -2013,6 +2029,14 @@ func TestViewChecksTheViewOfPrevCommitSignatures(t *testing.T) {
 			prevCommits:        acknowledgingNode4,
 			decisionsPerLeader: 1,
 			blacklist:          []uint64{4},
+			accepted:           true,
+		},
+		{
+			description:        "a checkpoint with a signature of a node that was removed",
+			prevMetadata:       &protos.ViewMetadata{LatestSequence: 0, ViewId: 3},
+			prevCommits:        acknowledgingNode4[:3],
+			checkpointSigs:     withARemovedNode,
+			decisionsPerLeader: 1,
 			accepted:           true,
 		},
 		{
@@ -2067,11 +2091,12 @@ func TestViewChecksTheViewOfPrevCommitSignatures(t *testing.T) {
 			verifier.On("VerificationSequence").Return(uint64(1))
 			verifier.On("VerifyProposal", mock.Anything).Return(nil, nil)
 			verifyViewInValue(verifier)
+			verifier.On("AuxiliaryData", mock.Anything).Return(func(msg []byte) []byte { return msg })
 			checkpoint := &types.Checkpoint{}
 			if test.withoutCommitView {
 				checkpoint.SetDecision(types.Decision{Proposal: prevProposal})
 			} else {
-				checkpoint.Set(prevProposal, nil)
+				checkpoint.Set(prevProposal, test.checkpointSigs)
 			}
 			view := &bft.View{
 				RetrieveCheckpoint: checkpoint.Get,

@@ -285,11 +285,20 @@ func TestSyncKeepsOnlyTheCertifiedSignatures(t *testing.T) {
 		description          string
 		commitView           *uint64
 		verificationSequence uint64
+		signatures           []types.Signature // if not the dirty certificate
 		kept                 []types.Signature
 	}{
 		{description: "a decision made after the upgrade", commitView: &commitView, kept: certified},
 		{description: "a decision whose signatures have no view", kept: signatures},
 		{description: "a decision of another verification sequence", commitView: &commitView, verificationSequence: 1, kept: signatures},
+		{
+			// the node synced the decision itself, so the number of its signatures isn't bounded as when another node
+			// sends them
+			description: "a decision with more signatures than twice the nodes",
+			commitView:  &commitView,
+			signatures:  append(append([]types.Signature(nil), signatures...), signatures...),
+			kept:        certified,
+		},
 	} {
 		t.Run(test.description, func(t *testing.T) {
 			controller, _, _ := newRunningSyncController(t, 11, 0)
@@ -298,6 +307,9 @@ func TestSyncKeepsOnlyTheCertifiedSignatures(t *testing.T) {
 			synchronizer := controller.Synchronizer.(*stubSynchronizer)
 			synchronizer.response.Latest.CommitView = test.commitView
 			synchronizer.response.Latest.Signatures = signatures
+			if test.signatures != nil {
+				synchronizer.response.Latest.Signatures = test.signatures
+			}
 
 			controller.sync()
 
