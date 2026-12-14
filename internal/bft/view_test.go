@@ -1991,7 +1991,7 @@ func TestViewChecksTheViewOfPrevCommitSignatures(t *testing.T) {
 		{description: "this view", prevCommits: signaturesOfViews(3, 3, 3), accepted: true},
 		{description: "two views", prevCommits: signaturesOfViews(1, 2, 2)},
 		{description: "before the previous proposal was proposed", prevCommits: signaturesOfViews(0, 0, 0)},
-		{description: "after this view", prevCommits: signaturesOfViews(4, 4, 4)},
+		{description: "after this view, of a leader whose view is behind them", prevCommits: signaturesOfViews(4, 4, 4), accepted: true},
 		{description: "signatures without a view", prevCommits: withoutView},
 		{
 			description:       "a previous decision made before commit signatures covered the view",

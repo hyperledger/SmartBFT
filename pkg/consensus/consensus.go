@@ -43,7 +43,9 @@ type Consensus struct {
 	LastProposal       types.Proposal
 	LastSignatures     []types.Signature
 	// LastCommitView is the view LastSignatures were made in, as in Decision.CommitView. Nil means they don't include
-	// one, so SmartBFT doesn't verify them in the next proposal, and keeps the blacklist.
+	// one, so SmartBFT doesn't verify them in the next proposal, and keeps the blacklist. Set it for every decision made
+	// after the upgrade: a node restarted with nil at such a decision keeps the blacklist while the others update it,
+	// which breaks leader rotation.
 	LastCommitView    *uint64
 	Scheduler         <-chan time.Time
 	ViewChangerTicker <-chan time.Time

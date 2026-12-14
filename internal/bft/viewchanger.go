@@ -775,7 +775,7 @@ func ValidateLastDecision(vd *protos.ViewData, quorum int, n uint64, verifier ap
 			return 0, fmt.Errorf("last decision signature is invalid, error: %w", err)
 		}
 		// The signatures are all of one view, in which the decision could be committed: not before the view it was
-		// proposed in, and before the next view.
+		// proposed in. It may be the next view or later, if the node's view is behind the view its decision was committed in.
 		if i == 0 {
 			certificateView = commitView
 		}
@@ -783,9 +783,8 @@ func ValidateLastDecision(vd *protos.ViewData, quorum int, n uint64, verifier ap
 			return 0, fmt.Errorf("last decision signature of %d is of view %d, while an earlier one is of view %d", sig.GetSigner(), commitView, certificateView)
 		}
 	}
-	if certificateView < md.GetViewId() || certificateView >= vd.GetNextView() {
-		return 0, fmt.Errorf("last decision signatures are of view %d, but the decision was proposed in view %d and the next view is %d",
-			certificateView, md.GetViewId(), vd.GetNextView())
+	if certificateView < md.GetViewId() {
+		return 0, fmt.Errorf("last decision signatures are of view %d, but the decision was proposed in view %d", certificateView, md.GetViewId())
 	}
 	return md.GetLatestSequence(), nil
 }

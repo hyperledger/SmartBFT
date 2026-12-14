@@ -684,7 +684,8 @@ func (v *View) verifyPrevCommitSignatures(prevCommitSignatures []*protos.Signatu
 	}
 
 	// All previous commit signatures should be verifiable, and of one view, in which the previous proposal could be
-	// committed: not before the view it was proposed in, and not after this view.
+	// committed: not before the view it was proposed in. It may be after this view, if the leader's view is behind the
+	// view its decision was committed in.
 	var certificateView uint64
 	for i, sig := range prevCommitSignatures {
 		commitView, aux, err := v.Verifier.VerifyConsenterSig(types.Signature{
@@ -707,9 +708,9 @@ func (v *View) verifyPrevCommitSignatures(prevCommitSignatures []*protos.Signatu
 		}
 		prepareAcknowledgements[sig.GetSigner()] = prpf
 	}
-	if len(prevCommitSignatures) > 0 && (certificateView < prevProposalMetadata.GetViewId() || certificateView > v.Number) {
-		return nil, fmt.Errorf("the consenter signatures are of view %d, but the previous proposal was proposed in view %d and this is view %d",
-			certificateView, prevProposalMetadata.GetViewId(), v.Number)
+	if len(prevCommitSignatures) > 0 && certificateView < prevProposalMetadata.GetViewId() {
+		return nil, fmt.Errorf("the consenter signatures are of view %d, but the previous proposal was proposed in view %d",
+			certificateView, prevProposalMetadata.GetViewId())
 	}
 
 	return prepareAcknowledgements, nil

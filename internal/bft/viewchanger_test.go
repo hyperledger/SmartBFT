@@ -1644,13 +1644,15 @@ func TestValidateLastDecision(t *testing.T) {
 			mutateVerify: verifyViewInValue,
 		},
 		{
-			description: "signatures of the next view",
+			description: "signatures of the next view, of a node whose view is behind the view its decision was committed in",
 			viewData: &protos.ViewData{
 				NextView:               3,
 				LastDecision:           &protos.Proposal{Metadata: metadata},
 				LastDecisionSignatures: signaturesOfViews(3, 3, 3),
 			},
 			mutateVerify: verifyViewInValue,
+			valid:        true,
+			sequence:     1,
 		},
 		{
 			description: "signatures of a view before the decision was proposed",

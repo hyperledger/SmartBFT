@@ -91,7 +91,9 @@ type RequestInspector interface {
 type Synchronizer interface {
 	// Sync blocks indefinitely until the replica's state is synchronized to the latest decision,
 	// and returns it with info about reconfiguration.
-	// A decision the application fetches from other nodes is valid only if all its signatures are of one view.
+	// A decision the application fetches from other nodes is valid only if all its signatures are of one view. A
+	// decision made before commit signatures covered the view has no view in any of its signatures, and the application
+	// verifies it as before. A node that was behind the others when the cluster was upgraded syncs such a decision.
 	Sync() bft.SyncResponse
 }
 

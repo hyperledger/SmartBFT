@@ -40,7 +40,8 @@ type Signature struct {
 type Decision struct {
 	Proposal Proposal
 	// CommitView is the view the signatures were made in, or nil if they don't include one, as in a decision made
-	// before commit signatures covered the view.
+	// before commit signatures covered the view. Set it for every decision made after the upgrade, as
+	// Consensus.LastCommitView.
 	CommitView *uint64
 	Signatures []Signature
 }

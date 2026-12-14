@@ -309,6 +309,9 @@ func (a *App) MembershipChange() bool {
 
 // Deliver delivers the given proposal, and stores it with the view its signatures were made in
 func (a *App) Deliver(proposal types.Proposal, signatures []types.Signature) types.Reconfig {
+	if len(signatures) == 0 {
+		a.logger.Panicf("Delivered a decision without signatures")
+	}
 	commitView, _, err := a.VerifyConsenterSig(signatures[0], proposal) // SmartBFT verified that all are of one view
 	if err != nil {
 		a.logger.Panicf("Delivered a signature without a commit view: %v", err)
@@ -400,6 +403,16 @@ func (cb *committedBatches) add(record *AppRecord, commitView *uint64) {
 	}
 	cb.latestMD = md
 	cb.batches = append(cb.batches, committedBatch{record: record, commitView: commitView})
+}
+
+// dropCommitViews makes the batches look as committed before commit signatures covered the view.
+func (cb *committedBatches) dropCommitViews() {
+	cb.lock.Lock()
+	defer cb.lock.Unlock()
+
+	for i := range cb.batches {
+		cb.batches[i].commitView = nil
+	}
 }
 
 func (cb *committedBatches) readAll(from *smartbftprotos.ViewMetadata) []committedBatch {
