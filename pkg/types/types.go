@@ -22,6 +22,15 @@ type Proposal struct {
 	VerificationSequence int64 // int64 for asn1 marshaling
 }
 
+// ProposalInView is a proposal together with the view in which the node casts its commit signature for it, which is the
+// view of the commit message. For a proposal carried into a later view, it is later than the view in the proposal's
+// metadata, which is the view the proposal was originally proposed in. A carried proposal keeps its bytes, so a commit
+// signature has to cover the view as well: the signatures of one decision certificate are all from one view.
+type ProposalInView struct {
+	Proposal   Proposal
+	CommitView uint64
+}
+
 type Signature struct {
 	ID    uint64
 	Value []byte
@@ -29,7 +38,10 @@ type Signature struct {
 }
 
 type Decision struct {
-	Proposal   Proposal
+	Proposal Proposal
+	// CommitView is the view the signatures were made in, or nil if they don't include one, as in a decision made
+	// before commit signatures covered the view.
+	CommitView *uint64
 	Signatures []Signature
 }
 

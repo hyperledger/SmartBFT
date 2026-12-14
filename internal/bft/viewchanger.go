@@ -769,7 +769,7 @@ func ValidateLastDecision(vd *protos.ViewData, quorum int, n uint64, verifier ap
 			Metadata:             vd.GetLastDecision().GetMetadata(),
 			VerificationSequence: int64(vd.GetLastDecision().GetVerificationSequence()),
 		}
-		if _, err = verifier.VerifyConsenterSig(signature, proposal); err != nil {
+		if _, _, err = verifier.VerifyConsenterSig(signature, proposal); err != nil {
 			return 0, fmt.Errorf("last decision signature is invalid, error: %w", err)
 		}
 		validSig++

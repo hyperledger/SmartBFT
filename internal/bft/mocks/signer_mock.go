@@ -99,7 +99,7 @@ func (_c *SignerMock_Sign_Call) RunAndReturn(run func(bytes []byte) []byte) *Sig
 }
 
 // SignProposal provides a mock function for the type SignerMock
-func (_mock *SignerMock) SignProposal(proposal types.Proposal, auxiliaryInput []byte) *types.Signature {
+func (_mock *SignerMock) SignProposal(proposal types.ProposalInView, auxiliaryInput []byte) *types.Signature {
 	ret := _mock.Called(proposal, auxiliaryInput)
 
 	if len(ret) == 0 {
@@ -107,7 +107,7 @@ func (_mock *SignerMock) SignProposal(proposal types.Proposal, auxiliaryInput []
 	}
 
 	var r0 *types.Signature
-	if returnFunc, ok := ret.Get(0).(func(types.Proposal, []byte) *types.Signature); ok {
+	if returnFunc, ok := ret.Get(0).(func(types.ProposalInView, []byte) *types.Signature); ok {
 		r0 = returnFunc(proposal, auxiliaryInput)
 	} else {
 		if ret.Get(0) != nil {
@@ -123,17 +123,17 @@ type SignerMock_SignProposal_Call struct {
 }
 
 // SignProposal is a helper method to define mock.On call
-//   - proposal types.Proposal
+//   - proposal types.ProposalInView
 //   - auxiliaryInput []byte
 func (_e *SignerMock_Expecter) SignProposal(proposal any, auxiliaryInput any) *SignerMock_SignProposal_Call {
 	return &SignerMock_SignProposal_Call{Call: _e.mock.On("SignProposal", proposal, auxiliaryInput)}
 }
 
-func (_c *SignerMock_SignProposal_Call) Run(run func(proposal types.Proposal, auxiliaryInput []byte)) *SignerMock_SignProposal_Call {
+func (_c *SignerMock_SignProposal_Call) Run(run func(proposal types.ProposalInView, auxiliaryInput []byte)) *SignerMock_SignProposal_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 types.Proposal
+		var arg0 types.ProposalInView
 		if args[0] != nil {
-			arg0 = args[0].(types.Proposal)
+			arg0 = args[0].(types.ProposalInView)
 		}
 		var arg1 []byte
 		if args[1] != nil {
@@ -152,7 +152,7 @@ func (_c *SignerMock_SignProposal_Call) Return(signature *types.Signature) *Sign
 	return _c
 }
 
-func (_c *SignerMock_SignProposal_Call) RunAndReturn(run func(proposal types.Proposal, auxiliaryInput []byte) *types.Signature) *SignerMock_SignProposal_Call {
+func (_c *SignerMock_SignProposal_Call) RunAndReturn(run func(proposal types.ProposalInView, auxiliaryInput []byte) *types.Signature) *SignerMock_SignProposal_Call {
 	_c.Call.Return(run)
 	return _c
 }

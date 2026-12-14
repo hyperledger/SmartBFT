@@ -281,7 +281,7 @@ func (noopVerifier) VerifyRequest([]byte) (types.RequestInfo, error) {
 	panic("unexpected VerifyRequest call")
 }
 
-func (noopVerifier) VerifyConsenterSig(types.Signature, types.Proposal) ([]byte, error) {
+func (noopVerifier) VerifyConsenterSig(types.Signature, types.Proposal) (uint64, []byte, error) {
 	panic("unexpected VerifyConsenterSig call")
 }
 
