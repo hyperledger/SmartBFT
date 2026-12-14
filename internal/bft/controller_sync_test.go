@@ -244,6 +244,53 @@ func TestSyncPastADecisionOfAnEarlierView(t *testing.T) {
 	}
 }
 
+// TestSyncKeepsWhetherTheDecisionHasACommitView makes sure that the checkpoint a sync sets says whether the signatures
+// of the synced decision include a view. They don't for a decision made before commit signatures covered the view.
+func TestSyncKeepsWhetherTheDecisionHasACommitView(t *testing.T) {
+	commitView := uint64(5)
+	for _, test := range []struct {
+		description string
+		commitView  *uint64
+	}{
+		{description: "without a commit view"},
+		{description: "with a commit view", commitView: &commitView},
+	} {
+		t.Run(test.description, func(t *testing.T) {
+			controller, _, _ := newRunningSyncController(t, 11, 0)
+			synchronizer := controller.Synchronizer.(*stubSynchronizer)
+			synchronizer.response.Latest.CommitView = test.commitView
+			if test.commitView != nil {
+				// the checkpoint starts at a decision without a commit view, so the sync has to change it
+				checkpoint, _ := controller.Checkpoint.Get()
+				controller.Checkpoint.SetDecision(types.Decision{Proposal: types.Proposal{Metadata: checkpoint.GetMetadata()}})
+				require.True(t, controller.Checkpoint.WithoutCommitView())
+			}
+
+			controller.sync()
+
+			require.Equal(t, test.commitView == nil, controller.Checkpoint.WithoutCommitView())
+		})
+	}
+}
+
+// TestDeliverOfASyncedDecisionKeepsWhetherItHasACommitView makes sure that when a view change delivers a decision the
+// node already synced, the checkpoint it sets from the sync again tells a decision whose signatures don't include a
+// view.
+func TestDeliverOfASyncedDecisionKeepsWhetherItHasACommitView(t *testing.T) {
+	decided := types.Proposal{Metadata: MarshalOrPanic(&protos.ViewMetadata{LatestSequence: 5, ViewId: 1})}
+	checkpoint := &types.Checkpoint{}
+	checkpoint.Set(decided, nil)
+	controller := &Controller{
+		Logger:       newQuietLogger(),
+		Checkpoint:   checkpoint,
+		Synchronizer: &stubSynchronizer{response: types.SyncResponse{Latest: types.Decision{Proposal: decided}}},
+	}
+
+	(&MutuallyExclusiveDeliver{C: controller}).Deliver(decided, nil)
+
+	require.True(t, checkpoint.WithoutCommitView())
+}
+
 // TestChangeViewDoesNotRestartAViewThatIsAhead makes sure that a sync doesn't move a running view back. The view moves
 // to its next sequence, and counts its decision, before the controller delivers the decision, so it can be ahead of the
 // checkpoint. A view past the sequence the sync returns keeps running, whatever the decisions or the leader. A view at

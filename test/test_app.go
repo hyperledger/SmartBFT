@@ -56,6 +56,7 @@ type App struct {
 	logLevel        zap.AtomicLevel
 	latestMD        *smartbftprotos.ViewMetadata
 	lastDecision    *types.Decision
+	syncedDecisions []types.Decision // the decisions Sync returned, when it delivered any
 	clock           *time.Ticker
 	heartbeatTime   chan time.Time
 	viewChangeTime  chan time.Time
@@ -125,7 +126,22 @@ func (a *App) Sync() types.SyncResponse {
 			}
 		}
 	}
-	return types.SyncResponse{Latest: *a.lastDecision, Reconfig: reconfigSync}
+
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	latest := *a.lastDecision
+	if len(batches) > 0 {
+		a.syncedDecisions = append(a.syncedDecisions, latest)
+	}
+	return types.SyncResponse{Latest: latest, Reconfig: reconfigSync}
+}
+
+// SyncedDecisions returns the decisions Sync returned, when it delivered any
+func (a *App) SyncedDecisions() []types.Decision {
+	a.lock.Lock()
+	defer a.lock.Unlock()
+
+	return append([]types.Decision(nil), a.syncedDecisions...)
 }
 
 // Restart restarts the node
