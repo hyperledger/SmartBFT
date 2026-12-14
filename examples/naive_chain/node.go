@@ -108,7 +108,8 @@ func (*Node) Sign(msg []byte) []byte {
 	return nil
 }
 
-// SignProposal "signs" the proposal and the view it is committed in, which becomes the signature's value.
+// SignProposal "signs" the proposal and its commit view, which becomes the signature's value. The example
+// has no restart or sync, so it doesn't store the view with the block, as an application has to.
 func (n *Node) SignProposal(proposal bft.ProposalInView, _ []byte) *bft.Signature {
 	return &bft.Signature{
 		ID:    n.id,

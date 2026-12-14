@@ -49,8 +49,9 @@ type WriteAheadLog interface {
 type Signer interface {
 	// Sign signs on the given data and returns the signature.
 	Sign([]byte) []byte
-	// SignProposal signs on the given proposal and the view it is committed in, and returns a composite Signature.
-	// The signature must cover the commit view, and the view must be readable from it.
+	// SignProposal signs on the given proposal and the view in which the node casts its commit signature, and returns a
+	// composite Signature. The signature must cover that view, not the view in the proposal's metadata, which is the view
+	// the proposal was originally proposed in and is earlier for a carried proposal. The view must be readable from it.
 	SignProposal(proposal bft.ProposalInView, auxiliaryInput []byte) *bft.Signature
 }
 

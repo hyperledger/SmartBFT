@@ -274,7 +274,7 @@ func (a *App) Sign([]byte) []byte {
 	return nil
 }
 
-// SignProposal signs on the given proposal and the view it is committed in, which becomes the signature's value
+// SignProposal signs on the given proposal and its commit view, which becomes the signature's value
 func (a *App) SignProposal(proposal types.ProposalInView, aux []byte) *types.Signature {
 	cnt := a.Node.n.Count()
 	if len(aux) == 0 && cnt > 1 && a.messageLost == nil {

@@ -713,6 +713,8 @@ func TestNormalPath(t *testing.T) {
 	deciderWG.Wait()
 	dProp := <-decidedProposal
 	require.Equal(t, proposal, dProp)
+	// The proposal was proposed in this view, so its commit view is the view in its metadata.
+	signer.AssertCalled(t, "SignProposal", types.ProposalInView{Proposal: proposal, CommitView: 1}, mock.Anything)
 	dSigs := <-decidedSigs
 	require.Len(t, dSigs, 3)
 	for _, sig := range dSigs {
