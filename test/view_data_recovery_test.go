@@ -34,18 +34,18 @@ func TestRestoredInFlightProposalReachesViewData(t *testing.T) {
 
 	for i := 1; i <= numberOfNodes; i++ {
 		n := newNode(uint64(i), network, t.Name(), testDir, false, 0)
-		if i == numberOfNodes {
-			// The restarted node prepares the proposal but does not receive
-			// commits, so it cannot decide it. It also does not receive the
-			// NewView, so it stays in the view change until it restarts.
-			n.LoseMessages(func(msg *smartbftprotos.Message) bool {
-				return msg.GetCommit() != nil || msg.GetNewView() != nil
-			})
-		} else {
-			// The test app panics when it signs an in-flight proposal without
-			// having seen prepares. A non-nil filter suppresses that check.
-			n.LoseMessages(func(*smartbftprotos.Message) bool { return false })
-		}
+		// No node receives commits, so no node decides the proposal. A sync on
+		// the restarted node then has no decision to advance its checkpoint,
+		// which would turn the in-flight proposal into the last decision before
+		// it sends the view data. The new leader of the next view still enters
+		// it through its own NewView, which doesn't go over the network, but it
+		// cannot decide there without commits. The other nodes never enter that
+		// view, and the restarted node stays in the view change until it
+		// restarts. A non-nil filter also suppresses the test app's panic when
+		// it signs an in-flight proposal without having seen prepares.
+		n.LoseMessages(func(msg *smartbftprotos.Message) bool {
+			return msg.GetCommit() != nil || msg.GetNewView() != nil
+		})
 		nodes = append(nodes, n)
 	}
 
@@ -133,6 +133,14 @@ func TestRestoredInFlightProposalReachesViewData(t *testing.T) {
 	case vd = <-viewData:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the restarted node did not send view data")
+	}
+
+	for _, n := range nodes {
+		select {
+		case <-n.Delivered:
+			t.Fatalf("node %d decided a proposal, so the restarted node would sync the decision instead of reporting its in-flight proposal", n.ID)
+		default:
+		}
 	}
 
 	require.Equal(t, uint64(1), vd.GetNextView())
