@@ -621,7 +621,7 @@ func (v *View) verifyProposal(proposal types.Proposal, prevCommits []*protos.Sig
 		return nil, err
 	}
 
-	if err = v.verifyBlacklist(prevCommits, expectedSeq, md.GetBlackList(), prepareAcknowledgements); err != nil {
+	if err = v.verifyBlacklist(expectedSeq, md.GetBlackList(), prepareAcknowledgements); err != nil {
 		return nil, err
 	}
 
@@ -683,40 +683,30 @@ func (v *View) verifyPrevCommitSignatures(prevCommitSignatures []*protos.Signatu
 		Header:               prevPropRaw.GetHeader(),
 	}
 
-	// All previous commit signatures should be verifiable, and of one view, in which the previous proposal could be
-	// committed: not before the view it was proposed in. It may be after this view, if the leader's view is behind the
-	// view its decision was committed in.
-	var certificateView uint64
-	for i, sig := range prevCommitSignatures {
-		commitView, aux, err := v.Verifier.VerifyConsenterSig(types.Signature{
-			ID:    sig.GetSigner(),
-			Msg:   sig.GetMsg(),
-			Value: sig.GetValue(),
-		}, prevProp)
-		if err != nil {
-			return nil, fmt.Errorf("failed verifying consenter signature of %d: %w", sig.GetSigner(), err)
-		}
-		if i == 0 {
-			certificateView = commitView
-		}
-		if commitView != certificateView {
-			return nil, fmt.Errorf("the consenter signature of %d is of view %d, while an earlier one is of view %d", sig.GetSigner(), commitView, certificateView)
-		}
-		prpf := &protos.PreparesFrom{}
-		if err = proto.Unmarshal(aux, prpf); err != nil {
-			return nil, fmt.Errorf("failed unmarshaling auxiliary input from %d: %w", sig.GetSigner(), err)
-		}
-		prepareAcknowledgements[sig.GetSigner()] = prpf
+	if len(prevCommitSignatures) == 0 {
+		return prepareAcknowledgements, nil
 	}
-	if len(prevCommitSignatures) > 0 && certificateView < prevProposalMetadata.GetViewId() {
-		return nil, fmt.Errorf("the consenter signatures are of view %d, but the previous proposal was proposed in view %d",
-			certificateView, prevProposalMetadata.GetViewId())
+
+	// The prepare acknowledgements, and so the blacklist, are of the signatures that make the previous decision's
+	// certificate valid (certifiedSignatures). They are of a view in which the previous proposal could be committed:
+	// not before the view it was proposed in. It may be after this view, if the leader's view is behind the view its
+	// decision was committed in.
+	_, aux, err := certifiedSignatures(prevCommitSignatures, prevProp, v.Quorum, prevProposalMetadata.GetViewId(), v.Verifier)
+	if err != nil {
+		return nil, fmt.Errorf("the previous commit signatures are invalid: %w", err)
+	}
+	for signer, signerAux := range aux {
+		prpf := &protos.PreparesFrom{}
+		if err = proto.Unmarshal(signerAux, prpf); err != nil {
+			return nil, fmt.Errorf("failed unmarshaling auxiliary input from %d: %w", signer, err)
+		}
+		prepareAcknowledgements[signer] = prpf
 	}
 
 	return prepareAcknowledgements, nil
 }
 
-func (v *View) verifyBlacklist(prevCommitSignatures []*protos.Signature, currVerificationSeq uint64, pendingBlacklist []uint64, prepareAcknowledgements map[uint64]*protos.PreparesFrom) error {
+func (v *View) verifyBlacklist(currVerificationSeq uint64, pendingBlacklist []uint64, prepareAcknowledgements map[uint64]*protos.PreparesFrom) error {
 	if v.DecisionsPerLeader == 0 {
 		v.Logger.Debugf("DecisionsPerLeader is 0, hence leader rotation is inactive")
 		if len(pendingBlacklist) > 0 {
@@ -743,9 +733,10 @@ func (v *View) verifyBlacklist(prevCommitSignatures []*protos.Signature, currVer
 
 	_, f := computeQuorum(v.N)
 
-	if v.blacklistingSupported(f, myLastCommitSignatures) && len(prevCommitSignatures) < len(myLastCommitSignatures) {
+	// There is an acknowledgement of each signer of the previous commit signatures that make the certificate valid.
+	if v.blacklistingSupported(f, myLastCommitSignatures) && len(prepareAcknowledgements) < len(myLastCommitSignatures) {
 		return fmt.Errorf("only %d out of %d required previous commits is included in pre-prepare",
-			len(prevCommitSignatures), len(myLastCommitSignatures))
+			len(prepareAcknowledgements), len(myLastCommitSignatures))
 	}
 
 	// We previously verified the previous commit signatures, now we need to ensure that the blacklist

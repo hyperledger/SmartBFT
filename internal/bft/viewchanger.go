@@ -670,7 +670,7 @@ func (v *ViewChanger) checkLastDecision(svd *protos.SignedViewData, sender uint6
 
 	// This node is one sequence behind, validate the last decision and deliver
 
-	_, err := ValidateLastDecision(vd, v.quorum, v.N, v.Verifier)
+	_, signatures, err := ValidateLastDecision(vd, v.quorum, v.Verifier)
 	if err != nil {
 		v.Logger.Warnf("Node %d got %s from %d, but the last decision is invalid, reason: %v", v.SelfID, signedViewDataToString(svd), sender, err)
 		return false, 0
@@ -681,15 +681,6 @@ func (v *ViewChanger) checkLastDecision(svd *protos.SignedViewData, sender uint6
 		Metadata:             vd.GetLastDecision().GetMetadata(),
 		Payload:              vd.GetLastDecision().GetPayload(),
 		VerificationSequence: int64(vd.GetLastDecision().GetVerificationSequence()),
-	}
-	signatures := make([]types.Signature, 0, len(vd.GetLastDecisionSignatures()))
-	for _, sig := range vd.GetLastDecisionSignatures() {
-		signature := types.Signature{
-			ID:    sig.GetSigner(),
-			Value: sig.GetValue(),
-			Msg:   sig.GetMsg(),
-		}
-		signatures = append(signatures, signature)
 	}
 	v.deliverDecision(proposal, signatures)
 
@@ -731,62 +722,30 @@ func (v *ViewChanger) extractCurrentSequence() (uint64, *protos.Proposal) {
 	return myMetadata.GetLatestSequence(), myLastDesicion
 }
 
-// ValidateLastDecision validates the given decision, and returns its sequence when valid
-func ValidateLastDecision(vd *protos.ViewData, quorum int, n uint64, verifier api.Verifier) (lastSequence uint64, err error) {
+// ValidateLastDecision validates the given decision, and returns its sequence and the signatures that make it valid
+// (certifiedSignatures), which are the ones to deliver.
+func ValidateLastDecision(vd *protos.ViewData, quorum int, verifier api.Verifier) (lastSequence uint64, signatures []types.Signature, err error) {
 	if vd.GetLastDecision() == nil {
-		return 0, errors.New("the last decision is not set")
+		return 0, nil, errors.New("the last decision is not set")
 	}
 	if vd.LastDecision.Metadata == nil {
 		// This is a genesis proposal, there are no signatures to validate, so we return at this point
-		return 0, nil
+		return 0, nil, nil
 	}
 	md := &protos.ViewMetadata{}
 	if err = proto.Unmarshal(vd.GetLastDecision().GetMetadata(), md); err != nil {
-		return 0, fmt.Errorf("unable to unmarshal last decision metadata, err: %w", err)
+		return 0, nil, fmt.Errorf("unable to unmarshal last decision metadata, err: %w", err)
 	}
 	if md.GetViewId() >= vd.GetNextView() {
-		return 0, fmt.Errorf("last decision view %d is greater or equal to requested next view %d", md.GetViewId(), vd.GetNextView())
+		return 0, nil, fmt.Errorf("last decision view %d is greater or equal to requested next view %d", md.GetViewId(), vd.GetNextView())
 	}
-	numSigs := len(vd.GetLastDecisionSignatures())
-	if numSigs < quorum {
-		return 0, fmt.Errorf("there are only %d last decision signatures", numSigs)
+	// The signatures are of a view in which the decision could be committed: not before the view it was proposed in.
+	// It may be the next view or later, if the node's view is behind the view its decision was committed in.
+	certified, _, err := certifiedSignatures(vd.GetLastDecisionSignatures(), proposalFromProto(vd.GetLastDecision()), quorum, md.GetViewId(), verifier)
+	if err != nil {
+		return 0, nil, fmt.Errorf("last decision signatures are invalid: %w", err)
 	}
-	nodesMap := make(map[uint64]struct{}, n)
-	var certificateView uint64
-	for i, sig := range vd.GetLastDecisionSignatures() {
-		if _, exist := nodesMap[sig.GetSigner()]; exist {
-			// The signatures are delivered as they are, so a repeated one would not be checked to be of the same view.
-			return 0, fmt.Errorf("last decision has more than one signature of %d", sig.GetSigner())
-		}
-		nodesMap[sig.GetSigner()] = struct{}{}
-		signature := types.Signature{
-			ID:    sig.GetSigner(),
-			Value: sig.GetValue(),
-			Msg:   sig.GetMsg(),
-		}
-		proposal := types.Proposal{
-			Header:               vd.GetLastDecision().GetHeader(),
-			Payload:              vd.GetLastDecision().GetPayload(),
-			Metadata:             vd.GetLastDecision().GetMetadata(),
-			VerificationSequence: int64(vd.GetLastDecision().GetVerificationSequence()),
-		}
-		var commitView uint64
-		if commitView, _, err = verifier.VerifyConsenterSig(signature, proposal); err != nil {
-			return 0, fmt.Errorf("last decision signature is invalid, error: %w", err)
-		}
-		// The signatures are all of one view, in which the decision could be committed: not before the view it was
-		// proposed in. It may be the next view or later, if the node's view is behind the view its decision was committed in.
-		if i == 0 {
-			certificateView = commitView
-		}
-		if commitView != certificateView {
-			return 0, fmt.Errorf("last decision signature of %d is of view %d, while an earlier one is of view %d", sig.GetSigner(), commitView, certificateView)
-		}
-	}
-	if certificateView < md.GetViewId() {
-		return 0, fmt.Errorf("last decision signatures are of view %d, but the decision was proposed in view %d", certificateView, md.GetViewId())
-	}
-	return md.GetLatestSequence(), nil
+	return md.GetLatestSequence(), signaturesFromProto(certified), nil
 }
 
 // ValidateInFlight validates the given in-flight proposal
@@ -1124,7 +1083,7 @@ func (v *ViewChanger) validateNewViewMsg(msg *protos.NewView) (valid bool, sync 
 			return false, false, false, nil
 		}
 
-		_, err := ValidateLastDecision(vd, v.quorum, v.N, v.Verifier)
+		_, signatures, err := ValidateLastDecision(vd, v.quorum, v.Verifier)
 		if err != nil {
 			v.Logger.Warnf("Node %d is processing newView message, but the last decision of %s is invalid, reason: %v", v.SelfID, signedViewDataToString(svd), err)
 			return false, false, false, nil
@@ -1135,15 +1094,6 @@ func (v *ViewChanger) validateNewViewMsg(msg *protos.NewView) (valid bool, sync 
 			Metadata:             vd.GetLastDecision().GetMetadata(),
 			Payload:              vd.GetLastDecision().GetPayload(),
 			VerificationSequence: int64(vd.GetLastDecision().GetVerificationSequence()),
-		}
-		signatures := make([]types.Signature, 0)
-		for _, sig := range vd.GetLastDecisionSignatures() {
-			signature := types.Signature{
-				ID:    sig.GetSigner(),
-				Value: sig.GetValue(),
-				Msg:   sig.GetMsg(),
-			}
-			signatures = append(signatures, signature)
 		}
 		v.deliverDecision(proposal, signatures)
 

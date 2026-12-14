@@ -1893,13 +1893,13 @@ func signaturesOfViews(views ...byte) []*protos.Signature {
 }
 
 // verifyViewInValue makes the verifier return the first byte of a signature's value as the view it was made in, and
-// reject a signature with no value, which has no view.
+// its message as the auxiliary data, and reject a signature with no value, which has no view.
 func verifyViewInValue(verifier *mocks.VerifierMock) {
 	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(func(signature types.Signature, _ types.Proposal) (uint64, []byte, error) {
 		if len(signature.Value) == 0 {
 			return 0, nil, errors.New("no commit view")
 		}
-		return uint64(signature.Value[0]), nil, nil
+		return uint64(signature.Value[0]), signature.Msg, nil
 	})
 }
 
@@ -1970,16 +1970,23 @@ func TestViewCountsOnlyCommitsOfItsView(t *testing.T) {
 // proposed in, and not after the current view. If the previous decision was made before commit signatures covered the
 // view, its signatures can't be verified, and aren't, and so the blacklist stays the same.
 func TestViewChecksTheViewOfPrevCommitSignatures(t *testing.T) {
-	// The previous proposal was proposed in view 1, and the view is 3.
-	prevProposal := types.Proposal{
-		Payload:              []byte{1},
-		Metadata:             bft.MarshalOrPanic(&protos.ViewMetadata{LatestSequence: 0, ViewId: 1}),
-		VerificationSequence: 1,
-	}
+	// The previous proposal was proposed in view 1, unless the test says otherwise, and the view is 3.
 	withoutView := []*protos.Signature{{Signer: 1}, {Signer: 2}, {Signer: 3}}
+	preparesFrom := func(ids ...uint64) []byte { return bft.MarshalOrPanic(&protos.PreparesFrom{Ids: ids}) }
+	// Only signer 1 of the signatures that make the certificate valid acknowledges a prepare from node 4. A repeated
+	// signer and a signature of another view also do, which would take node 4 out of the blacklist if they counted.
+	acknowledgingNode4 := []*protos.Signature{
+		{Signer: 1, Value: []byte{3}, Msg: preparesFrom(4)},
+		{Signer: 2, Value: []byte{3}, Msg: preparesFrom()},
+		{Signer: 3, Value: []byte{3}, Msg: preparesFrom()},
+		{Signer: 2, Value: []byte{3, 1}, Msg: preparesFrom(4)},
+		{Signer: 4, Value: []byte{4}, Msg: preparesFrom(4)},
+	}
+	inThisViewBlacklisting4 := &protos.ViewMetadata{LatestSequence: 0, ViewId: 3, BlackList: []uint64{4}}
 
 	for _, test := range []struct {
 		description        string
+		prevMetadata       *protos.ViewMetadata
 		prevCommits        []*protos.Signature
 		withoutCommitView  bool
 		decisionsPerLeader uint64
@@ -1993,6 +2000,27 @@ func TestViewChecksTheViewOfPrevCommitSignatures(t *testing.T) {
 		{description: "before the previous proposal was proposed", prevCommits: signaturesOfViews(0, 0, 0)},
 		{description: "after this view, of a leader whose view is behind them", prevCommits: signaturesOfViews(4, 4, 4), accepted: true},
 		{description: "signatures without a view", prevCommits: withoutView},
+		{description: "a quorum, and a signature without a view", prevCommits: append(signaturesOfViews(2, 2, 2), &protos.Signature{Signer: 4}), accepted: true},
+		{description: "a quorum, and a repeated signer", prevCommits: append(signaturesOfViews(2, 2, 2), &protos.Signature{Signer: 1, Value: []byte{2, 1}}), accepted: true},
+		{description: "a quorum, and a signature of another view", prevCommits: signaturesOfViews(2, 2, 2, 1), accepted: true},
+		{
+			description: "fewer than a quorum once a repeated signer is dropped",
+			prevCommits: append(signaturesOfViews(2, 2), &protos.Signature{Signer: 1, Value: []byte{2}}),
+		},
+		{
+			description:        "the blacklist of the signatures that make the certificate valid",
+			prevMetadata:       inThisViewBlacklisting4,
+			prevCommits:        acknowledgingNode4,
+			decisionsPerLeader: 1,
+			blacklist:          []uint64{4},
+			accepted:           true,
+		},
+		{
+			description:        "the blacklist of all the signatures",
+			prevMetadata:       inThisViewBlacklisting4,
+			prevCommits:        acknowledgingNode4,
+			decisionsPerLeader: 1,
+		},
 		{
 			description:       "a previous decision made before commit signatures covered the view",
 			prevCommits:       withoutView,
@@ -2015,6 +2043,11 @@ func TestViewChecksTheViewOfPrevCommitSignatures(t *testing.T) {
 		},
 	} {
 		t.Run(test.description, func(t *testing.T) {
+			prevMetadata := &protos.ViewMetadata{LatestSequence: 0, ViewId: 1}
+			if test.prevMetadata != nil {
+				prevMetadata = test.prevMetadata
+			}
+			prevProposal := types.Proposal{Payload: []byte{1}, Metadata: bft.MarshalOrPanic(prevMetadata), VerificationSequence: 1}
 			metadata := &protos.ViewMetadata{LatestSequence: 1, ViewId: 3, BlackList: test.blacklist}
 			if test.decisionsPerLeader > 0 {
 				metadata.PrevCommitSignatureDigest = bft.CommitSignaturesDigest(test.prevCommits)
@@ -2060,6 +2093,7 @@ func TestViewChecksTheViewOfPrevCommitSignatures(t *testing.T) {
 				ViewSequences:      &atomic.Value{},
 				InMsgQSize:         40,
 				MetricsView:        api.NewMetricsView(&disabled.Provider{}),
+				MetricsBlacklist:   api.NewMetricsBlacklist(&disabled.Provider{}),
 			}
 			view.Start()
 			defer view.Abort()

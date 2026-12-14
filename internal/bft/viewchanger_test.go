@@ -832,6 +832,7 @@ func TestBadNewViewMessage(t *testing.T) {
 		notLeader             bool
 		sync                  bool
 		deliver               bool
+		delivered             []types.Signature // the signatures delivered, if set
 		mutateVerifySig       func(*mocks.VerifierMock)
 		mutateNewView         func(*protos.Message)
 	}{
@@ -968,6 +969,31 @@ func TestBadNewViewMessage(t *testing.T) {
 			deliver: true,
 		},
 		{
+			description:           "deliver only the signatures that make the certificate valid",
+			expectedMessageLogged: "but signature of",
+			mutateVerifySig: func(verifierMock *mocks.VerifierMock) {
+				verifierMock.On("VerifySignature", mock.Anything).Return(errors.New(""))
+				verifyNoValueFails(verifierMock)
+			},
+			mutateNewView: func(m *protos.Message) {
+				viewData := proto.Clone(vd).(*protos.ViewData)
+				viewData.LastDecision.Metadata = bft.MarshalOrPanic(&protos.ViewMetadata{
+					LatestSequence: 2,
+					ViewId:         0,
+				})
+				viewData.LastDecisionSignatures = withDirtySignatures(lastDecisionSignaturesProtos)
+				signed := make([]*protos.SignedViewData, 0)
+				signed = append(signed, &protos.SignedViewData{
+					RawViewData: bft.MarshalOrPanic(viewData),
+					Signer:      0,
+					Signature:   nil,
+				})
+				m.GetNewView().SignedViewData = signed
+			},
+			deliver:   true,
+			delivered: typedSignatures(lastDecisionSignaturesProtos),
+		},
+		{
 			description:           "not enough",
 			expectedMessageLogged: "authenticated view data messages while the quorum is",
 			mutateVerifySig: func(verifierMock *mocks.VerifierMock) {
@@ -1003,7 +1029,9 @@ func TestBadNewViewMessage(t *testing.T) {
 			app := &mocks.ApplicationMock{}
 			var deliverWG sync.WaitGroup
 			deliverWG.Add(1)
+			var delivered []types.Signature
 			app.On("Deliver", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+				delivered = args.Get(1).([]types.Signature)
 				deliverWG.Done()
 			}).Return(types.Reconfig{InLatestDecision: false})
 			pruner := &mocks.Pruner{}
@@ -1068,6 +1096,9 @@ func TestBadNewViewMessage(t *testing.T) {
 
 			if test.deliver {
 				deliverWG.Wait()
+				if test.delivered != nil {
+					require.Equal(t, test.delivered, delivered)
+				}
 			}
 
 			warningMsgLogged.Wait()
@@ -1270,7 +1301,7 @@ func TestCommitLastDecision(t *testing.T) {
 	signer.On("Sign", mock.Anything).Return([]byte{1, 2, 3})
 	verifier := &mocks.VerifierMock{}
 	verifier.On("VerifySignature", mock.Anything).Return(nil)
-	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
+	verifyNoValueFails(verifier)
 	verifier.On("VerifyProposal", mock.Anything).Return(nil, nil)
 	verifier.On("RequestsFromProposal", mock.Anything).Return(nil)
 	controller := &mocks.ViewController{}
@@ -1289,10 +1320,11 @@ func TestCommitLastDecision(t *testing.T) {
 	checkpoint := types.Checkpoint{}
 	checkpoint.Set(lastDecision, lastDecisionSignatures)
 	app := &mocks.ApplicationMock{}
+	var delivered []types.Signature
 	app.On("Deliver", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
 		prop := args.Get(0).(types.Proposal)
-		sign := args.Get(1).([]types.Signature)
-		checkpoint.Set(prop, sign)
+		delivered = args.Get(1).([]types.Signature)
+		checkpoint.Set(prop, delivered)
 	}).Return(types.Reconfig{InLatestDecision: false})
 
 	state := &mocks.State{}
@@ -1331,6 +1363,8 @@ func TestCommitLastDecision(t *testing.T) {
 		LatestSequence: 2,
 		ViewId:         0,
 	})
+	// only the signatures that make the certificate valid are delivered
+	nextViewData.LastDecisionSignatures = withDirtySignatures(lastDecisionSignaturesProtos)
 	nextViewDateBytes := bft.MarshalOrPanic(nextViewData)
 	viewData := proto.Clone(viewDataMsg1).(*protos.Message)
 	viewData.GetViewData().RawViewData = nextViewDateBytes
@@ -1349,6 +1383,7 @@ func TestCommitLastDecision(t *testing.T) {
 
 	controller.AssertNumberOfCalls(t, "AbortViewAndHold", 2)
 	app.AssertNumberOfCalls(t, "Deliver", 1)
+	require.Equal(t, typedSignatures(lastDecisionSignaturesProtos), delivered)
 	pruner.AssertNumberOfCalls(t, "MaybePruneRevokedRequests", 1)
 	state.AssertNumberOfCalls(t, "Save", 2)
 
@@ -1547,6 +1582,7 @@ func TestValidateLastDecision(t *testing.T) {
 		mutateVerify func(*mocks.VerifierMock)
 		valid        bool
 		sequence     uint64
+		certified    []*protos.Signature // the signatures to deliver
 	}{
 		{
 			description:  "last decision is not set",
@@ -1631,8 +1667,9 @@ func TestValidateLastDecision(t *testing.T) {
 			mutateVerify: func(verifier *mocks.VerifierMock) {
 				verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(0), nil, nil)
 			},
-			valid:    true,
-			sequence: 1,
+			valid:     true,
+			sequence:  1,
+			certified: lastDecisionSignaturesProtos,
 		},
 		{
 			description: "signatures of different views",
@@ -1653,6 +1690,7 @@ func TestValidateLastDecision(t *testing.T) {
 			mutateVerify: verifyViewInValue,
 			valid:        true,
 			sequence:     1,
+			certified:    signaturesOfViews(3, 3, 3),
 		},
 		{
 			description: "signatures of a view before the decision was proposed",
@@ -1664,12 +1702,79 @@ func TestValidateLastDecision(t *testing.T) {
 			mutateVerify: verifyViewInValue,
 		},
 		{
-			description: "a repeated signer, of another view",
+			description: "a quorum, and a repeated signer of another view",
 			viewData: &protos.ViewData{
 				NextView:     3,
 				LastDecision: &protos.Proposal{Metadata: metadata},
 				LastDecisionSignatures: append(signaturesOfViews(2, 2, 2),
 					&protos.Signature{Signer: 1, Value: []byte{1}}),
+			},
+			mutateVerify: verifyViewInValue,
+			valid:        true,
+			sequence:     1,
+			certified:    signaturesOfViews(2, 2, 2),
+		},
+		{
+			description: "a quorum, and a repeated signer of the same view",
+			viewData: &protos.ViewData{
+				NextView:     3,
+				LastDecision: &protos.Proposal{Metadata: metadata},
+				LastDecisionSignatures: append(signaturesOfViews(2, 2, 2),
+					&protos.Signature{Signer: 1, Value: []byte{2, 1}}),
+			},
+			mutateVerify: verifyViewInValue,
+			valid:        true,
+			sequence:     1,
+			certified:    signaturesOfViews(2, 2, 2),
+		},
+		{
+			description:  "a quorum, and a signature of another view",
+			viewData:     &protos.ViewData{NextView: 3, LastDecision: &protos.Proposal{Metadata: metadata}, LastDecisionSignatures: signaturesOfViews(2, 2, 2, 1)},
+			mutateVerify: verifyViewInValue,
+			valid:        true,
+			sequence:     1,
+			certified:    signaturesOfViews(2, 2, 2),
+		},
+		{
+			description: "a quorum, and a signature that doesn't verify, as one without a view",
+			viewData: &protos.ViewData{
+				NextView:               3,
+				LastDecision:           &protos.Proposal{Metadata: metadata},
+				LastDecisionSignatures: append(signaturesOfViews(2, 2, 2), &protos.Signature{Signer: 4}),
+			},
+			mutateVerify: verifyViewInValue,
+			valid:        true,
+			sequence:     1,
+			certified:    signaturesOfViews(2, 2, 2),
+		},
+		{
+			description: "a quorum in each of two views, of which the lower is taken",
+			viewData: &protos.ViewData{
+				NextView:               4,
+				LastDecision:           &protos.Proposal{Metadata: metadata},
+				LastDecisionSignatures: append(signaturesOfViews(3, 3, 3, 3), signaturesOfViews(2, 2, 2)...),
+			},
+			mutateVerify: verifyViewInValue,
+			valid:        true,
+			sequence:     1,
+			certified:    signaturesOfViews(2, 2, 2),
+		},
+		{
+			description: "fewer than a quorum once the others are dropped",
+			viewData: &protos.ViewData{
+				NextView:     3,
+				LastDecision: &protos.Proposal{Metadata: metadata},
+				LastDecisionSignatures: append(signaturesOfViews(2, 2),
+					&protos.Signature{Signer: 1, Value: []byte{2}}, &protos.Signature{Signer: 3}, &protos.Signature{Signer: 4, Value: []byte{1}}),
+			},
+			mutateVerify: verifyViewInValue,
+		},
+		{
+			description: "signatures without a view, as a decision made before commit signatures covered the view",
+			viewData: &protos.ViewData{
+				NextView:               3,
+				LastDecision:           &protos.Proposal{Metadata: metadata},
+				LastDecisionSignatures: []*protos.Signature{{Signer: 1}, {Signer: 2}, {Signer: 3}, {Signer: 4}},
 			},
 			mutateVerify: verifyViewInValue,
 		},
@@ -1683,18 +1788,20 @@ func TestValidateLastDecision(t *testing.T) {
 			mutateVerify: verifyViewInValue,
 			valid:        true,
 			sequence:     1,
+			certified:    signaturesOfViews(2, 2, 2),
 		},
 	} {
 		t.Run(test.description, func(t *testing.T) {
 			verifier := &mocks.VerifierMock{}
 			test.mutateVerify(verifier)
-			seq, err := bft.ValidateLastDecision(test.viewData, 3, 4, verifier)
+			seq, signatures, err := bft.ValidateLastDecision(test.viewData, 3, verifier)
 			if test.valid {
 				require.NoError(t, err)
 			} else {
 				require.Error(t, err)
 			}
 			require.Equal(t, test.sequence, seq)
+			require.Equal(t, typedSignatures(test.certified), signatures)
 		})
 	}
 }
@@ -3371,4 +3478,38 @@ func TestNewViewWithoutLeaderViewData(t *testing.T) {
 			vc.Stop()
 		})
 	}
+}
+
+// typedSignatures returns the given signatures as they are delivered.
+func typedSignatures(sigs []*protos.Signature) []types.Signature {
+	if sigs == nil {
+		return nil
+	}
+	signatures := make([]types.Signature, 0, len(sigs))
+	for _, sig := range sigs {
+		signatures = append(signatures, types.Signature{ID: sig.GetSigner(), Value: sig.GetValue(), Msg: sig.GetMsg()})
+	}
+	return signatures
+}
+
+// withDirtySignatures returns the given signatures of a certificate, and after them a repeated signer and a signature
+// with no value, as a node that serves the decision can add.
+func withDirtySignatures(sigs []*protos.Signature) []*protos.Signature {
+	dirty := make([]*protos.Signature, 0, len(sigs)+2)
+	for _, sig := range sigs {
+		dirty = append(dirty, proto.Clone(sig).(*protos.Signature))
+	}
+	repeated := proto.Clone(sigs[0]).(*protos.Signature)
+	repeated.Msg = append(repeated.Msg, 1)
+	return append(dirty, repeated, &protos.Signature{Signer: 3})
+}
+
+// verifyNoValueFails makes the verifier reject a signature with no value, and accept any other as of view 0.
+func verifyNoValueFails(verifier *mocks.VerifierMock) {
+	verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(func(signature types.Signature, _ types.Proposal) (uint64, []byte, error) {
+		if len(signature.Value) == 0 {
+			return 0, nil, errors.New("no commit view")
+		}
+		return 0, nil, nil
+	})
 }
