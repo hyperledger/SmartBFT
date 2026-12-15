@@ -16,6 +16,7 @@ import (
 	"github.com/hyperledger/SmartBFT/pkg/api"
 	"github.com/hyperledger/SmartBFT/pkg/metrics/disabled"
 	"github.com/hyperledger/SmartBFT/pkg/types"
+	"github.com/hyperledger/SmartBFT/pkg/wal"
 	protos "github.com/hyperledger/SmartBFT/smartbftprotos"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -655,6 +656,134 @@ func TestNewProposerReportsTheCarriedProposalItStartsWith(t *testing.T) {
 			require.Equal(t, test.viewNum, published.ViewNum)
 			require.Same(t, test.startsWith, published.Carried, "the view publishes it")
 			require.Same(t, test.viewCarried, view.(*View).Carried, "the view gets the carried proposal only if it starts with it")
+		})
+	}
+}
+
+// truncationRecordingState restores nothing, and records the truncation flag of every record saved to it.
+type truncationRecordingState struct {
+	restoringState
+	truncateTo []bool
+}
+
+func (s *truncationRecordingState) Save(_ *protos.SavedMessage, truncateTo bool) error {
+	s.truncateTo = append(s.truncateTo, truncateTo)
+	return nil
+}
+
+// TestNewProposerResumesTheStoppedView makes sure that a view that restarts the view built before it, at the same
+// number and sequence, goes on with the proposal that view was in the middle of, if it was proposed in that view, and
+// saves it again, and otherwise starts afresh.
+func TestNewProposerResumesTheStoppedView(t *testing.T) {
+	proposalAt := func(view, seq uint64) *types.Proposal {
+		return &types.Proposal{Payload: []byte{1}, Metadata: MarshalOrPanic(&protos.ViewMetadata{ViewId: view, LatestSequence: seq, DecisionsInView: 2})}
+	}
+	prepare := &protos.Message{Content: &protos.Message_Prepare{Prepare: &protos.Prepare{View: 1, Seq: 5}}}
+	commit := &protos.Message{Content: &protos.Message_Commit{Commit: &protos.Commit{View: 1, Seq: 5}}}
+
+	for _, test := range []struct {
+		description string
+		stopped     *View
+		seq         uint64 // where the new view starts
+		decisions   uint64 // the decisions the new view starts with
+		phase       Phase
+	}{
+		{description: "proposed", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(1, 5), lastBroadcastSent: prepare}, seq: 5, decisions: 2, phase: PROPOSED},
+		{description: "prepared", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(1, 5), lastBroadcastSent: commit}, seq: 5, decisions: 2, phase: PREPARED},
+		{description: "no view before", seq: 5, phase: COMMITTED},
+		{description: "no vote sent", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(1, 5)}, seq: 5, decisions: 2, phase: COMMITTED},
+		{description: "an earlier view", stopped: &View{Number: 0, ProposalSequence: 5, inFlightProposal: proposalAt(0, 5), lastBroadcastSent: prepare}, seq: 5, decisions: 2, phase: COMMITTED},
+		{description: "a carried proposal", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(0, 5), lastBroadcastSent: prepare}, seq: 5, decisions: 2, phase: COMMITTED},
+		{description: "another sequence", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(1, 5), lastBroadcastSent: prepare}, seq: 6, decisions: 2, phase: COMMITTED},
+		{description: "fewer decisions than it starts with", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(1, 5), lastBroadcastSent: prepare}, seq: 5, decisions: 3, phase: COMMITTED},
+		{description: "more decisions than it starts with", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(1, 5), lastBroadcastSent: prepare}, seq: 5, decisions: 1, phase: COMMITTED},
+		{description: "decided", stopped: &View{Number: 1, ProposalSequence: 6, inFlightProposal: proposalAt(1, 5), lastBroadcastSent: commit}, seq: 6, decisions: 2, phase: COMMITTED},
+	} {
+		t.Run(test.description, func(t *testing.T) {
+			state := &truncationRecordingState{}
+			maker := &ProposalMaker{
+				Checkpoint:    &types.Checkpoint{},
+				State:         state,
+				Logger:        zap.NewNop().Sugar(),
+				MetricsView:   api.NewMetricsView(&disabled.Provider{}),
+				ViewSequences: &atomic.Value{},
+				lastView:      test.stopped,
+			}
+
+			proposer, phase, _ := maker.NewProposer(2, test.seq, 1, test.decisions, 3, nil)
+			view := proposer.(*View)
+			require.Equal(t, test.phase, phase)
+			require.Same(t, view, maker.lastView, "the next view restarts this one")
+			if test.phase == COMMITTED {
+				require.Nil(t, view.inFlightProposal)
+				require.Empty(t, state.truncateTo, "the view saved records")
+				return
+			}
+			// Saved again at the end of the write ahead log: a prepared proposal keeps the commit saved before it.
+			truncations := map[Phase][]bool{PROPOSED: {true}, PREPARED: {false, false}}[test.phase]
+			require.Equal(t, truncations, state.truncateTo)
+			require.Same(t, test.stopped.inFlightProposal, view.inFlightProposal)
+			require.Same(t, test.stopped.lastBroadcastSent, view.lastBroadcastSent, "the view sends its last vote again")
+			require.Equal(t, uint64(2), view.DecisionsInView)
+		})
+	}
+}
+
+// TestAResumedViewIsRestoredFromTheWriteAheadLog makes sure that a view that resumed the proposal of the view it
+// restarts is restored from the write ahead log in the middle of that proposal, also when a record was saved after the
+// proposal, such as the new view record that the controller can save before it restarts the view.
+func TestAResumedViewIsRestoredFromTheWriteAheadLog(t *testing.T) {
+	logger := zap.NewNop().Sugar()
+	proposal := types.Proposal{Payload: []byte{1}, Metadata: MarshalOrPanic(&protos.ViewMetadata{ViewId: 1, LatestSequence: 5})}
+	prepare := &protos.Message{Content: &protos.Message_Prepare{Prepare: &protos.Prepare{View: 1, Seq: 5, Digest: proposal.Digest()}}}
+	commit := &protos.Message{Content: &protos.Message_Commit{Commit: &protos.Commit{
+		View: 1, Seq: 5, Digest: proposal.Digest(), Signature: &protos.Signature{Signer: 2},
+	}}}
+	proposed := &protos.SavedMessage{Content: &protos.SavedMessage_ProposedRecord{ProposedRecord: &protos.ProposedRecord{
+		PrePrepare: &protos.PrePrepare{View: 1, Seq: 5, Proposal: proposalToProto(proposal)},
+		Prepare:    prepare.GetPrepare(),
+	}}}
+	committed := &protos.SavedMessage{Content: &protos.SavedMessage_Commit{Commit: commit}}
+	newView := &protos.SavedMessage{Content: &protos.SavedMessage_NewView{NewView: &protos.ViewMetadata{ViewId: 1, LatestSequence: 4}}}
+
+	for _, phase := range []Phase{PROPOSED, PREPARED} {
+		t.Run(phase.String(), func(t *testing.T) {
+			dir := t.TempDir()
+			writeAheadLog, err := wal.Create(logger, dir, nil)
+			require.NoError(t, err)
+			inFlight := &InFlightData{}
+			state := &PersistedState{InFlightProposal: inFlight, Logger: logger, WAL: writeAheadLog}
+			stopped := &View{Number: 1, ProposalSequence: 5, inFlightProposal: &proposal, lastBroadcastSent: prepare}
+			require.NoError(t, state.Save(proposed, true))
+			if phase == PREPARED {
+				require.NoError(t, state.Save(committed, false))
+				stopped.lastBroadcastSent = commit
+			}
+			require.NoError(t, state.Save(newView, false))
+
+			maker := &ProposalMaker{
+				Checkpoint:    &types.Checkpoint{},
+				State:         state,
+				InFlight:      inFlight,
+				Logger:        logger,
+				MetricsView:   api.NewMetricsView(&disabled.Provider{}),
+				ViewSequences: &atomic.Value{},
+				lastView:      stopped,
+			}
+			_, resumed, _ := maker.NewProposer(2, 5, 1, 0, 3, nil)
+			require.Equal(t, phase, resumed)
+			if phase == PROPOSED {
+				require.NoError(t, state.Save(committed, false)) // the resumed view collects its prepares
+			}
+			require.NoError(t, writeAheadLog.Close())
+
+			writeAheadLog, entries, err := wal.InitializeAndReadAll(logger, dir, nil)
+			require.NoError(t, err)
+			defer writeAheadLog.Close()
+			restored := &View{Number: 1, ProposalSequence: 5, Verifier: votingVerifier{}, Signer: fixedSigner{id: 2}}
+			require.NoError(t, (&PersistedState{Entries: entries, Logger: logger, InFlightProposal: &InFlightData{}}).Restore(restored))
+			require.Equal(t, Phase(PREPARED), restored.Phase, "the restart is not in the middle of the proposal")
+			require.True(t, sameProposal(proposal, *restored.inFlightProposal))
 		})
 	}
 }

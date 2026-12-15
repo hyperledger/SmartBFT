@@ -456,6 +456,124 @@ func TestBadPrePrepare(t *testing.T) {
 	}
 }
 
+// TestViewRefusesAnotherProposalAtTheSequenceInFlight makes sure that a view that already has a proposal in flight that
+// the node pre-prepared at the view's number and sequence, and may have voted for, doesn't vote for another proposal of
+// the leader there, nor for another proposal carried into the view there, and complains. This holds also for a proposal
+// in flight that was carried, which keeps the metadata of an earlier view. A proposal in flight from an earlier view, or
+// of an earlier configuration, doesn't stop the view.
+func TestViewRefusesAnotherProposalAtTheSequenceInFlight(t *testing.T) {
+	inFlightProposal := func(metadata *protos.ViewMetadata, verificationSequence int64) types.Proposal {
+		return types.Proposal{Payload: []byte{9}, Metadata: bft.MarshalOrPanic(metadata), VerificationSequence: verificationSequence}
+	}
+	prePrepared := func(view uint64, proposal types.Proposal) *bft.InFlightData {
+		inFlight := &bft.InFlightData{}
+		state := &bft.PersistedState{InFlightProposal: inFlight, Logger: zap.NewNop().Sugar(), WAL: &recordingWAL{}}
+		record := &protos.SavedMessage{Content: &protos.SavedMessage_ProposedRecord{ProposedRecord: &protos.ProposedRecord{
+			PrePrepare: &protos.PrePrepare{View: view, Seq: 0, Proposal: &protos.Proposal{
+				Payload: proposal.Payload, Metadata: proposal.Metadata, VerificationSequence: uint64(proposal.VerificationSequence),
+			}},
+		}}}
+		require.NoError(t, state.Save(record, true))
+		return inFlight
+	}
+	stored := func(proposal types.Proposal) *bft.InFlightData {
+		inFlight := &bft.InFlightData{}
+		inFlight.StoreProposal(proposal)
+		return inFlight
+	}
+
+	for _, test := range []struct {
+		description string
+		inFlight    *bft.InFlightData
+		carried     bool // the view starts with the proposal carried into it, instead of getting a pre-prepare
+		refused     bool
+	}{
+		{
+			description: "a proposal of the view",
+			inFlight:    stored(inFlightProposal(&protos.ViewMetadata{ViewId: 1}, 1)),
+			refused:     true,
+		},
+		{
+			description: "a proposal carried into the view",
+			inFlight:    prePrepared(1, inFlightProposal(&protos.ViewMetadata{ViewId: 0}, 1)),
+			refused:     true,
+		},
+		{
+			description: "a proposal of an earlier view",
+			inFlight:    prePrepared(0, inFlightProposal(&protos.ViewMetadata{ViewId: 0}, 1)),
+		},
+		{
+			description: "a proposal of an earlier configuration",
+			inFlight:    stored(inFlightProposal(&protos.ViewMetadata{ViewId: 1}, 0)),
+		},
+		{
+			description: "a proposal of the view, and another one carried into it",
+			inFlight:    stored(inFlightProposal(&protos.ViewMetadata{ViewId: 1}, 1)),
+			carried:     true,
+			refused:     true,
+		},
+		{
+			description: "a proposal of an earlier view, and another one carried into the view",
+			inFlight:    prePrepared(0, inFlightProposal(&protos.ViewMetadata{ViewId: 0}, 1)),
+			carried:     true,
+		},
+	} {
+		t.Run(test.description, func(t *testing.T) {
+			complained := make(chan struct{}, 1)
+			fd := &mocks.FailureDetector{}
+			fd.On("Complain", uint64(1), false).Run(func(mock.Arguments) { complained <- struct{}{} })
+			synchronizer := &mocks.Synchronizer{}
+			synchronizer.On("Sync")
+			verifier := &mocks.VerifierMock{}
+			verifier.On("VerifyProposal", mock.Anything).Return(nil, nil)
+			verifier.On("VerificationSequence").Return(uint64(1))
+			sent := make(chan *protos.Message, 10)
+			comm := &mocks.CommMock{}
+			comm.On("BroadcastConsensus", mock.Anything).Run(func(args mock.Arguments) { sent <- args.Get(0).(*protos.Message) })
+
+			view := &bft.View{
+				RetrieveCheckpoint: (&types.Checkpoint{}).Get,
+				Comm:               comm,
+				Verifier:           verifier,
+				SelfID:             3,
+				State:              &bft.StateRecorder{},
+				InFlight:           test.inFlight,
+				Logger:             zap.NewNop().Sugar(),
+				N:                  4,
+				NodesList:          []uint64{1, 2, 3, 4},
+				LeaderID:           1,
+				Quorum:             3,
+				Number:             1,
+				ProposalSequence:   0,
+				Sync:               synchronizer,
+				FailureDetector:    fd,
+				ViewSequences:      &atomic.Value{},
+				InMsgQSize:         40,
+				MetricsView:        api.NewMetricsView(&disabled.Provider{}),
+			}
+			if test.carried {
+				carried := proposal
+				view.Carried = &carried
+			}
+			view.Start()
+			defer view.Abort()
+
+			if !test.carried {
+				view.HandleMessage(1, prePrepare)
+			}
+			select {
+			case <-complained:
+				require.True(t, test.refused, "the view refused the proposal")
+			case m := <-sent:
+				require.False(t, test.refused, "the view voted for another proposal: it sent %v", m)
+				require.Equal(t, digest, m.GetPrepare().GetDigest())
+			case <-time.After(time.Minute):
+				require.Fail(t, "the view neither voted nor complained")
+			}
+		})
+	}
+}
+
 func TestBadPrepare(t *testing.T) {
 	for _, test := range []struct {
 		description            string
@@ -1595,8 +1713,9 @@ func newView(t *testing.T, selfID uint64, network map[uint64]*testedView) *teste
 // in flight and prepared saves it without truncating the write ahead log, so that the proposal is still prepared when
 // it is restored from the log after a restart, and that the view truncates the log for any other proposal.
 func TestViewKeepsTheCommitOfAPreparedProposal(t *testing.T) {
+	// another proposal at the sequence, of an earlier view, since the view refuses another one of its own view there
 	other := proposal
-	other.Payload = []byte{9}
+	other.Metadata = bft.MarshalOrPanic(&protos.ViewMetadata{LatestSequence: 0, ViewId: 0})
 
 	inFlight := func(p types.Proposal, prepared bool) *bft.InFlightData {
 		ifp := &bft.InFlightData{}

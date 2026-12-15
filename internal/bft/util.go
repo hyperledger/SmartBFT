@@ -190,6 +190,7 @@ type InFlightData struct {
 type inFlightProposalData struct {
 	proposal *types.Proposal
 	prepared bool
+	at       *types.ViewAndSeq // where the node pre-prepared the proposal, or nil if it isn't known
 }
 
 // InFlightProposal returns an in-flight proposal or nil if there is no such.
@@ -229,16 +230,47 @@ func (ifp *InFlightData) InFlightProposalAndPrepared() (*types.Proposal, bool) {
 	return ifp.v.proposal, ifp.v.prepared
 }
 
-// StoreProposal stores an in-flight proposal. If the proposal is the one already in flight, its prepared flag is
-// kept: storing the same proposal again, as when its view restarts, doesn't undo its prepares.
+// StoreProposal stores an in-flight proposal, as pre-prepared at the view and sequence of its metadata. If the proposal
+// is the one already in flight, its prepared flag is kept: storing the same proposal again, as when its view restarts,
+// doesn't undo its prepares.
 func (ifp *InFlightData) StoreProposal(prop types.Proposal) {
+	var at *types.ViewAndSeq
+	if md := (&protos.ViewMetadata{}); proto.Unmarshal(prop.Metadata, md) == nil {
+		at = &types.ViewAndSeq{View: md.GetViewId(), Seq: md.GetLatestSequence()}
+	}
+	ifp.store(prop, at)
+}
+
+// storePrePrepare stores the proposal of the given pre-prepare as in flight, at the pre-prepare's view and sequence. A
+// proposal carried into a later view keeps the metadata of the view it was proposed in, so its metadata doesn't tell
+// where it was pre-prepared.
+func (ifp *InFlightData) storePrePrepare(prePrepare *protos.PrePrepare) {
+	ifp.store(proposalFromProto(prePrepare.GetProposal()), &types.ViewAndSeq{View: prePrepare.GetView(), Seq: prePrepare.GetSeq()})
+}
+
+func (ifp *InFlightData) store(prop types.Proposal, at *types.ViewAndSeq) {
 	p := prop
 
 	ifp.lock.Lock()
 	defer ifp.lock.Unlock()
 
 	prepared := ifp.v != nil && ifp.v.prepared && ifp.v.proposal != nil && sameProposal(*ifp.v.proposal, p)
-	ifp.v = &inFlightProposalData{proposal: &p, prepared: prepared}
+	ifp.v = &inFlightProposalData{proposal: &p, prepared: prepared, at: at}
+}
+
+// inFlightAt returns the proposal in flight if the node pre-prepared it at the given view and sequence, or nil.
+func (ifp *InFlightData) inFlightAt(view, seq uint64) *types.Proposal {
+	if ifp == nil {
+		return nil
+	}
+
+	ifp.lock.RLock()
+	defer ifp.lock.RUnlock()
+
+	if ifp.v == nil || ifp.v.at == nil || ifp.v.at.View != view || ifp.v.at.Seq != seq {
+		return nil
+	}
+	return ifp.v.proposal
 }
 
 // IsPreparedProposal returns whether the given proposal is the one in flight, and is prepared.
@@ -378,7 +410,11 @@ func (ifp *InFlightData) StorePrepares(view, seq uint64) {
 	ifp.lock.Lock()
 	defer ifp.lock.Unlock()
 
-	ifp.v = &inFlightProposalData{proposal: p, prepared: true}
+	var at *types.ViewAndSeq
+	if ifp.v != nil {
+		at = ifp.v.at
+	}
+	ifp.v = &inFlightProposalData{proposal: p, prepared: true, at: at}
 }
 
 func (ifp *InFlightData) clear() {
@@ -410,6 +446,7 @@ type ProposalMaker struct {
 	ViewSequences      *atomic.Value
 	restoreOnceFromWAL sync.Once
 	Checkpoint         *types.Checkpoint
+	lastView           *View // the view built last, which has stopped when the next one is built
 }
 
 // NewProposer returns a new view, its phase, and the carried proposal it starts with (ProposerBuilder).
@@ -464,6 +501,15 @@ func (pm *ProposalMaker) NewProposer(leader, proposalSequence, viewNum, decision
 		view.Phase = COMMITTED
 		restoredCarried = nil
 	}
+
+	// A view restarted where the view it replaces was in the middle of a proposal goes on with it, as a view restored
+	// from the write ahead log does, since the node may have voted for it there. The write ahead log is restored only
+	// once, so the view replaced is where the proposal is.
+	if view.Phase == COMMITTED && view.resume(pm.lastView) {
+		pm.Logger.Infof("View %d is restarted in the middle of the proposal with sequence %d", view.Number, view.ProposalSequence)
+		view.saveResumed()
+	}
+	pm.lastView = view
 
 	// A view restored in the middle of a carried proposal starts with it. Otherwise it uses carried only if it isn't in
 	// the middle of a proposal and starts at carried's sequence, which the restore can have moved it past.

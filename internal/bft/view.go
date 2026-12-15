@@ -135,6 +135,78 @@ type View struct {
 	ViewSequences *atomic.Value
 }
 
+// resume puts the view in the middle of the proposal that the given view, which stopped and which this view restarts,
+// was in the middle of, if the given view has the same number and sequence and the proposal was proposed in it. The
+// view then goes on with the proposal as a view restored from the write ahead log does: it sends its last vote for it
+// again and accepts no other proposal at that sequence. A proposal carried into the view is not resumed here, since
+// the controller restarts the view with it (Controller.carriedAt). It returns whether the view resumed the proposal.
+//
+// The view resumes the proposal also when it is restarted to rotate the leader, so a proposal of the earlier leader,
+// which it got just before the restart, keeps it from voting for one of the new leader there. Voting for both could
+// decide two proposals at that sequence. An honest leader doesn't propose once its decisions rotate it, so only a faulty
+// one can stall the view this way, until the nodes complain.
+func (v *View) resume(stopped *View) bool {
+	if stopped == nil || stopped.Number != v.Number || stopped.ProposalSequence != v.ProposalSequence || stopped.inFlightProposal == nil {
+		return false
+	}
+	// A view that decided its proposal is at the next sequence, but still has the proposal it decided.
+	md := &protos.ViewMetadata{}
+	if err := proto.Unmarshal(stopped.inFlightProposal.Metadata, md); err != nil || !countsInView(md, v.Number) || md.GetLatestSequence() != v.ProposalSequence {
+		return false
+	}
+	// The view resumes the proposal only if it counted the decisions the view starts with, which the controller counts
+	// too, so that the two agree on the leader and on the metadata of the next proposals. Otherwise it starts afresh,
+	// and refuses another proposal there (checkInFlight).
+	if md.GetDecisionsInView() != v.DecisionsInView {
+		v.Logger.Infof("View %d doesn't resume the proposal with sequence %d, which counted %d decisions in the view, since it starts with %d",
+			v.Number, v.ProposalSequence, md.GetDecisionsInView(), v.DecisionsInView)
+		return false
+	}
+
+	switch {
+	case stopped.lastBroadcastSent.GetCommit() != nil:
+		v.Phase = PREPARED
+	case stopped.lastBroadcastSent.GetPrepare() != nil:
+		v.Phase = PROPOSED
+	default:
+		return false
+	}
+	v.inFlightProposal = stopped.inFlightProposal
+	v.inFlightRequests = stopped.inFlightRequests
+	v.beginPrePrepare = time.Now() // as a view restored from the write ahead log, it measures from the restart
+	v.lastBroadcastSent = stopped.lastBroadcastSent
+	v.myProposalSig = stopped.myProposalSig
+	v.currPrepareSent, v.currCommitSent = stopped.currPrepareSent, stopped.currCommitSent
+	v.prevPrepareSent, v.prevCommitSent = stopped.prevPrepareSent, stopped.prevCommitSent
+
+	return true
+}
+
+// saveResumed saves the proposal that the view resumed again, and its commit if it is prepared, since a restart
+// restores a view in the middle of a proposal only from the records at the end of the write ahead log, and the
+// controller can save a new view record before it restarts the view. Unless the view is prepared, the proposal
+// truncates the write ahead log, as in processProposal. A prepared view keeps the commit it saved before, so that
+// after a crash before it saves the commit again, the restored proposal is still prepared in the in-flight data.
+func (v *View) saveResumed() {
+	proposed := &protos.SavedMessage{
+		Content: &protos.SavedMessage_ProposedRecord{
+			ProposedRecord: &protos.ProposedRecord{
+				PrePrepare: &protos.PrePrepare{View: v.Number, Seq: v.ProposalSequence, Proposal: proposalToProto(*v.inFlightProposal)},
+				Prepare:    v.createPrepare(v.ProposalSequence, *v.inFlightProposal).GetPrepare(),
+			},
+		},
+	}
+	if err := v.State.Save(proposed, v.Phase != PREPARED); err != nil {
+		v.Logger.Panicf("Failed to save message to state, error: %v", err)
+	}
+	if v.Phase != PREPARED {
+		return
+	}
+	if err := v.State.Save(&protos.SavedMessage{Content: &protos.SavedMessage_Commit{Commit: v.lastBroadcastSent}}, false); err != nil {
+		v.Logger.Panicf("Failed to save message to state, error: %v", err)
+	}
+}
+
 // Start starts the view
 func (v *View) Start() {
 	v.stopOnce = sync.Once{}
@@ -616,6 +688,10 @@ func (v *View) verifyProposal(proposal types.Proposal, prevCommits []*protos.Sig
 		return nil, errors.New("verification sequence mismatch")
 	}
 
+	if err := v.checkInFlight(proposal, expectedSeq); err != nil {
+		return nil, err
+	}
+
 	prepareAcknowledgements, err := v.verifyPrevCommitSignatures(prevCommits, expectedSeq)
 	if err != nil {
 		return nil, err
@@ -654,11 +730,28 @@ func (v *View) verifyCarriedProposal(proposal types.Proposal, md *protos.ViewMet
 		return nil, fmt.Errorf("proposed in view %d, which is after view %d", md.GetViewId(), v.Number)
 	}
 
-	if expectedSeq := v.Verifier.VerificationSequence(); uint64(proposal.VerificationSequence) != expectedSeq {
+	expectedSeq := v.Verifier.VerificationSequence()
+	if uint64(proposal.VerificationSequence) != expectedSeq {
 		return nil, fmt.Errorf("verification sequence %d, expected %d", proposal.VerificationSequence, expectedSeq)
 	}
 
+	if err := v.checkInFlight(proposal, expectedSeq); err != nil {
+		return nil, err
+	}
+
 	return requests, nil
+}
+
+// checkInFlight returns an error if the node has another proposal in flight that it pre-prepared at the view's number
+// and sequence. The node may have voted for it, so it doesn't vote for another one there, unless the proposal in flight
+// is of an earlier configuration, which a reconfiguration ended.
+func (v *View) checkInFlight(proposal types.Proposal, verificationSeq uint64) error {
+	inFlight := v.InFlight.inFlightAt(v.Number, v.ProposalSequence)
+	if inFlight == nil || uint64(inFlight.VerificationSequence) != verificationSeq || inFlight.Digest() == proposal.Digest() {
+		return nil
+	}
+	v.Logger.Warnf("Already has another proposal in flight at view %d and sequence %d", v.Number, v.ProposalSequence)
+	return errors.New("another proposal is in flight at this view and sequence")
 }
 
 func (v *View) verifyPrevCommitSignatures(prevCommitSignatures []*protos.Signature, currVerificationSeq uint64) (map[uint64]*protos.PreparesFrom, error) {
