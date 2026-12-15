@@ -1968,7 +1968,7 @@ func TestViewCountsOnlyCommitsOfItsView(t *testing.T) {
 // TestViewChecksTheViewOfPrevCommitSignatures makes sure that a follower accepts a proposal only if the previous commit
 // signatures in it are all of one view, in which the previous proposal could be committed: not before the view it was
 // proposed in, and not after the current view. If the previous decision was made before commit signatures covered the
-// view, its signatures can't be verified, and aren't, and so the blacklist stays the same.
+// view, or there was a membership change, its signatures aren't verified, and so the blacklist stays the same.
 func TestViewChecksTheViewOfPrevCommitSignatures(t *testing.T) {
 	// The previous proposal was proposed in view 1, unless the test says otherwise, and the view is 3.
 	withoutView := []*protos.Signature{{Signer: 1}, {Signer: 2}, {Signer: 3}}
@@ -1997,6 +1997,7 @@ func TestViewChecksTheViewOfPrevCommitSignatures(t *testing.T) {
 		prevCommits        []*protos.Signature
 		checkpointSigs     []types.Signature
 		withoutCommitView  bool
+		membershipChange   bool
 		decisionsPerLeader uint64
 		blacklist          []uint64
 		accepted           bool
@@ -2065,6 +2066,21 @@ func TestViewChecksTheViewOfPrevCommitSignatures(t *testing.T) {
 			decisionsPerLeader: 1,
 			blacklist:          []uint64{2},
 		},
+		{
+			// they would be verified with the nodes and the quorum of the new configuration
+			description:        "signatures that don't make a valid certificate, after a membership change",
+			prevCommits:        withoutView,
+			membershipChange:   true,
+			decisionsPerLeader: 1,
+			accepted:           true,
+		},
+		{
+			description:        "a membership change, with another blacklist",
+			prevCommits:        withoutView,
+			membershipChange:   true,
+			decisionsPerLeader: 1,
+			blacklist:          []uint64{2},
+		},
 	} {
 		t.Run(test.description, func(t *testing.T) {
 			prevMetadata := &protos.ViewMetadata{LatestSequence: 0, ViewId: 1}
@@ -2098,7 +2114,10 @@ func TestViewChecksTheViewOfPrevCommitSignatures(t *testing.T) {
 			} else {
 				checkpoint.Set(prevProposal, test.checkpointSigs)
 			}
+			membershipNotifier := &mocks.MembershipNotifierMock{}
+			membershipNotifier.On("MembershipChange").Return(test.membershipChange)
 			view := &bft.View{
+				MembershipNotifier: membershipNotifier,
 				RetrieveCheckpoint: checkpoint.Get,
 				WithoutCommitView:  checkpoint.WithoutCommitView,
 				DecisionsPerLeader: test.decisionsPerLeader,

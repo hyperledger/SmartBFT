@@ -723,7 +723,7 @@ func (v *View) verifyBlacklist(currVerificationSeq uint64, pendingBlacklist []ui
 	}
 
 	v.Logger.Debugf("Previous proposal verification sequence: %d, current verification sequence: %d", prevPropRaw.GetVerificationSequence(), currVerificationSeq)
-	if reason := v.blacklistKept(prevPropRaw.GetVerificationSequence(), currVerificationSeq); reason != "" {
+	if reason := v.prevCommitsUnverifiable(prevPropRaw.GetVerificationSequence(), currVerificationSeq); reason != "" {
 		if !slices.Equal(prevProposalMetadata.GetBlackList(), pendingBlacklist) {
 			return fmt.Errorf("blacklist changed (%v --> %v), but it stays the same since %s", prevProposalMetadata.GetBlackList(), pendingBlacklist, reason)
 		}
@@ -1014,7 +1014,7 @@ func (v *View) GetMetadata() []byte {
 
 func (v *View) metadataWithUpdatedBlacklist(metadata *protos.ViewMetadata, verificationSeq uint64, prevProp *protos.Proposal, prevSigs []*protos.Signature) *protos.ViewMetadata {
 	// Without rotation the blacklist is empty, which updateBlacklistMetadata sets.
-	reason := v.blacklistKept(prevProp.GetVerificationSequence(), verificationSeq)
+	reason := v.prevCommitsUnverifiable(prevProp.GetVerificationSequence(), verificationSeq)
 	if v.DecisionsPerLeader == 0 || reason == "" {
 		v.Logger.Debugf("Proposing proposal %d with verification sequence of %d and %d commit signatures",
 			v.ProposalSequence, verificationSeq, len(prevSigs))
@@ -1025,21 +1025,15 @@ func (v *View) metadataWithUpdatedBlacklist(metadata *protos.ViewMetadata, verif
 }
 
 // prevCommitsUnverifiable returns why the previous commit signatures in a proposal can't be verified, or "" if they
-// can. The leader and the followers both keep the blacklist then, since it is updated from those signatures.
+// can. The leader and the followers both keep the blacklist then, since it is updated from those signatures. After a
+// membership change they would be verified with the nodes and the quorum of the new configuration, rather than the ones
+// that made the decision.
 func (v *View) prevCommitsUnverifiable(prevVerificationSeq, verificationSeq uint64) string {
 	if prevVerificationSeq != verificationSeq {
 		return fmt.Sprintf("the verification sequence advanced from %d to %d", prevVerificationSeq, verificationSeq)
 	}
 	if v.lastDecisionWithoutCommitView() {
 		return "the previous decision was made before commit signatures covered the view"
-	}
-	return ""
-}
-
-// blacklistKept returns why the blacklist of a proposal stays as in the previous one, or "" if it is updated.
-func (v *View) blacklistKept(prevVerificationSeq, verificationSeq uint64) string {
-	if reason := v.prevCommitsUnverifiable(prevVerificationSeq, verificationSeq); reason != "" {
-		return reason
 	}
 	if v.MembershipNotifier != nil && v.MembershipNotifier.MembershipChange() {
 		return "there was a membership change"

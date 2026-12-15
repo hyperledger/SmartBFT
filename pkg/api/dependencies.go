@@ -71,11 +71,16 @@ type Verifier interface {
 	VerificationSequence() uint64
 	// RequestsFromProposal returns from the given proposal the included requests' info
 	RequestsFromProposal(proposal bft.Proposal) []bft.RequestInfo
-	// AuxiliaryData extracts the auxiliary data from a signature's message
+	// AuxiliaryData extracts the auxiliary data from a signature's message. It must also extract it from the message of
+	// a signature made before commit signatures covered the view: a node that restarts after it sent such a commit
+	// signs it again with the auxiliary data of the old message.
 	AuxiliaryData([]byte) []byte
 }
 
-// MembershipNotifier notifies if there was a membership change in the last proposal.
+// MembershipNotifier notifies if there was a membership change in the last proposal. After a membership change, the
+// previous commit signatures in the next proposal aren't verified and the blacklist stays the same, as they would be
+// verified with the new nodes and quorum. An application without a MembershipNotifier advances the verification
+// sequence in a decision that changes the membership instead.
 type MembershipNotifier interface {
 	// MembershipChange returns true if there was a membership change in the last proposal.
 	MembershipChange() bool

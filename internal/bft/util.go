@@ -327,13 +327,18 @@ func receivedCertifiedSignatures(signatures []*protos.Signature, nodes []uint64,
 	if len(signatures) > 2*len(nodes) {
 		return nil, nil, fmt.Errorf("there are %d signatures, more than twice the %d nodes", len(signatures), len(nodes))
 	}
+	return certifiedSignatures(nodesSignatures(signatures, nodes), proposal, quorum, minView, verifier)
+}
+
+// nodesSignatures returns the signatures whose signers are among the given nodes.
+func nodesSignatures(signatures []*protos.Signature, nodes []uint64) []*protos.Signature {
 	members := make([]*protos.Signature, 0, len(signatures))
 	for _, sig := range signatures {
 		if slices.Contains(nodes, sig.GetSigner()) {
 			members = append(members, sig)
 		}
 	}
-	return certifiedSignatures(members, proposal, quorum, minView, verifier)
+	return members
 }
 
 // signaturesFromProto returns the signatures in the given messages.

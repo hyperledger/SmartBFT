@@ -277,14 +277,23 @@ func TestSyncKeepsWhetherTheDecisionHasACommitView(t *testing.T) {
 
 // TestSyncKeepsOnlyTheCertifiedSignatures makes sure that the checkpoint a sync sets keeps only the signatures that
 // make the decision's certificate valid, as a node that served the decision can add others. A decision whose signatures
-// have no view, or of another verification sequence, keeps its signatures.
+// have no view, or of another verification sequence, keeps its signatures. One whose signatures don't make a valid
+// certificate, counting only the signers that are nodes, keeps none.
 func TestSyncKeepsOnlyTheCertifiedSignatures(t *testing.T) {
 	commitView := uint64(5)
 	signatures, certified := dirtyCertificateOfView5()
+	withSigner := func(id uint64) (withIt, certifiedWithIt []types.Signature) {
+		sig := types.Signature{ID: id, Value: []byte{5}}
+		return append(append([]types.Signature(nil), signatures...), sig), append(append([]types.Signature(nil), certified...), sig)
+	}
+	withNode5, certifiedWithNode5 := withSigner(5)
+	withRemovedNode, _ := withSigner(9)
 	for _, test := range []struct {
 		description          string
 		commitView           *uint64
 		verificationSequence uint64
+		quorum               int               // if not 3
+		nodes                []uint64          // if not 1 to 5
 		signatures           []types.Signature // if not the dirty certificate
 		kept                 []types.Signature
 	}{
@@ -299,10 +308,43 @@ func TestSyncKeepsOnlyTheCertifiedSignatures(t *testing.T) {
 			signatures:  append(append([]types.Signature(nil), signatures...), signatures...),
 			kept:        certified,
 		},
+		{
+			// a reconfiguration made the quorum larger, but the verification sequence stayed
+			description: "a decision with fewer signers than the quorum",
+			commitView:  &commitView,
+			quorum:      4,
+		},
+		{
+			description: "a decision with as many signers as a larger quorum",
+			commitView:  &commitView,
+			quorum:      4,
+			signatures:  withNode5,
+			kept:        certifiedWithNode5,
+		},
+		{
+			// a node it sends the certificate to drops a signer that isn't a node
+			description: "a decision signed by a node that was removed",
+			commitView:  &commitView,
+			signatures:  withRemovedNode,
+			kept:        certified,
+		},
+		{
+			// a reconfiguration removed node 3, and the quorum stayed
+			description: "a decision with a quorum only with a node that was removed",
+			commitView:  &commitView,
+			nodes:       []uint64{1, 2, 4, 5},
+		},
 	} {
 		t.Run(test.description, func(t *testing.T) {
 			controller, _, _ := newRunningSyncController(t, 11, 0)
 			controller.quorum = 3
+			if test.quorum != 0 {
+				controller.quorum = test.quorum
+			}
+			controller.NodesList = []uint64{1, 2, 3, 4, 5}
+			if test.nodes != nil {
+				controller.NodesList = test.nodes
+			}
 			controller.Verifier = viewInValueVerifier{verificationSequence: test.verificationSequence}
 			synchronizer := controller.Synchronizer.(*stubSynchronizer)
 			synchronizer.response.Latest.CommitView = test.commitView
@@ -314,6 +356,10 @@ func TestSyncKeepsOnlyTheCertifiedSignatures(t *testing.T) {
 			controller.sync()
 
 			_, sigs := controller.Checkpoint.Get()
+			if test.kept == nil {
+				require.Empty(t, sigs)
+				return
+			}
 			require.Equal(t, test.kept, signaturesFromProto(sigs))
 		})
 	}
@@ -405,6 +451,7 @@ func TestDeliverOfASyncedDecisionKeepsOnlyTheCertifiedSignatures(t *testing.T) {
 		Checkpoint: checkpoint,
 		Verifier:   viewInValueVerifier{},
 		quorum:     3,
+		NodesList:  []uint64{1, 2, 3, 4},
 		Synchronizer: &stubSynchronizer{response: types.SyncResponse{Latest: types.Decision{
 			Proposal:   decided,
 			CommitView: &commitView,

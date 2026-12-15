@@ -116,7 +116,8 @@ func (c *Checkpoint) Set(proposal Proposal, signatures []Signature) {
 }
 
 // SetDecision sets the last decision as the application reports it, on a restart or a sync. Its signatures may not
-// include a view, if it was decided before commit signatures covered the view.
+// include a view, if it was decided before commit signatures covered the view. A proposal with no metadata is the
+// genesis proposal, as everywhere in SmartBFT, and isn't such a decision even if its CommitView is nil.
 func (c *Checkpoint) SetDecision(decision Decision) {
 	c.set(decision.Proposal, decision.Signatures, decision.CommitView == nil && len(decision.Proposal.Metadata) > 0)
 }

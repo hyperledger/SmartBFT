@@ -169,11 +169,16 @@ func (c *Controller) blacklist() []uint64 {
 	return md.GetBlackList()
 }
 
-// certifyCheckpoint keeps in the checkpoint only the signatures that make its certificate valid
-// (certifiedSignatures). A decision the application restarts at or syncs may have more, since a node that serves a
-// decision can add signatures to it, and they would reach this node's view data and the previous commit signatures it
-// proposes with. A decision whose signatures have no view is left as it is, and so is one of another verification
+// certifyCheckpoint keeps in the checkpoint only the signatures of nodes that make its certificate valid, as a node it
+// sends them to does (receivedCertifiedSignatures). A decision the application restarts at or syncs may have more,
+// since a node that serves a decision can add signatures to it, and they would reach this node's view data and the
+// previous commit signatures it proposes with. After a reconfiguration, the decision that made it can have signatures
+// of nodes that were removed. A decision whose signatures have no view is left as it is, and so is one of another verification
 // sequence, which the verifier may no longer verify.
+//
+// If the signatures don't make a valid certificate, the checkpoint keeps none. This happens after a reconfiguration
+// that grew the quorum or removed signers, unless the application advanced the verification sequence: the leader then
+// proposes with no previous commit signatures, rather than with ones the followers would refuse.
 func (c *Controller) certifyCheckpoint() {
 	if c.Checkpoint.WithoutCommitView() {
 		return
@@ -186,7 +191,7 @@ func (c *Controller) certifyCheckpoint() {
 	if err := proto.Unmarshal(prop.GetMetadata(), md); err != nil {
 		c.Logger.Panicf("Failed unmarshalling the metadata of the checkpoint: %v", err)
 	}
-	certified, _, err := certifiedSignatures(sigs, proposalFromProto(prop), c.quorum, md.GetViewId(), c.Verifier)
+	certified, _, err := certifiedSignatures(nodesSignatures(sigs, c.NodesList), proposalFromProto(prop), c.quorum, md.GetViewId(), c.Verifier)
 	if err != nil {
 		c.Logger.Warnf("The signatures of the decision at sequence %d are invalid, so the checkpoint keeps none: %v", md.GetLatestSequence(), err)
 	}

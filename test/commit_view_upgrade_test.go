@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hyperledger/SmartBFT/pkg/types"
 	"github.com/hyperledger/SmartBFT/smartbftprotos"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
@@ -164,13 +163,8 @@ func upgrade(nodes []*App) {
 	}
 	nodes[0].Node.cb.dropCommitViews() // the nodes share the ledger
 	for _, n := range nodes {
-		signatures := make([]types.Signature, 0, len(n.lastDecision.Signatures))
-		for _, signature := range n.lastDecision.Signatures {
-			signature.Value = nil
-			signatures = append(signatures, signature)
-		}
 		n.lastDecision.CommitView = nil
-		n.lastDecision.Signatures = signatures
+		n.lastDecision.Signatures = withoutCommitView(n.lastDecision.Signatures)
 	}
 	for _, n := range nodes {
 		n.Restart()

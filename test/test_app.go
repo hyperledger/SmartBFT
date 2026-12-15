@@ -109,11 +109,12 @@ func (a *App) Sync() types.SyncResponse {
 	for _, batch := range batches {
 		record := batch.record
 		proposal := types.Proposal{
-			Payload:  record.Batch.toBytes(),
-			Metadata: record.Metadata,
+			Payload:              record.Batch.toBytes(),
+			Metadata:             record.Metadata,
+			VerificationSequence: batch.verificationSequence,
 		}
 		a.logger.Debugf("Sync deliver view %d last seq %d", a.latestMD.GetViewId(), a.latestMD.GetLatestSequence())
-		a.deliver(proposal, nil, batch.commitView)
+		a.deliver(proposal, batch.signatures, batch.commitView)
 		for _, req := range record.Batch.Requests {
 			request := requestFromBytes(req)
 			if request.Reconfig.InLatestDecision {
@@ -326,7 +327,7 @@ func (a *App) deliver(proposal types.Proposal, signatures []types.Signature, com
 		Metadata: proposal.Metadata,
 		Batch:    batchFromBytes(proposal.Payload),
 	}
-	a.Node.cb.add(record, commitView)
+	a.Node.cb.add(record, proposal.VerificationSequence, signatures, commitView)
 	a.lastDecision = &types.Decision{
 		Proposal:   proposal,
 		CommitView: commitView,
@@ -380,13 +381,16 @@ type committedBatches struct {
 	batches  []committedBatch
 }
 
-// committedBatch is a committed record, with the view the signatures it was first committed with were made in.
+// committedBatch is a committed record, with the verification sequence of its proposal, and the signatures it was first
+// committed with and the view they were made in.
 type committedBatch struct {
-	record     *AppRecord
-	commitView *uint64
+	record               *AppRecord
+	verificationSequence int64
+	signatures           []types.Signature
+	commitView           *uint64
 }
 
-func (cb *committedBatches) add(record *AppRecord, commitView *uint64) {
+func (cb *committedBatches) add(record *AppRecord, verificationSequence int64, signatures []types.Signature, commitView *uint64) {
 	cb.lock.Lock()
 	defer cb.lock.Unlock()
 
@@ -402,7 +406,12 @@ func (cb *committedBatches) add(record *AppRecord, commitView *uint64) {
 		return
 	}
 	cb.latestMD = md
-	cb.batches = append(cb.batches, committedBatch{record: record, commitView: commitView})
+	cb.batches = append(cb.batches, committedBatch{
+		record:               record,
+		verificationSequence: verificationSequence,
+		signatures:           signatures,
+		commitView:           commitView,
+	})
 }
 
 // dropCommitViews makes the batches look as committed before commit signatures covered the view.
@@ -412,7 +421,18 @@ func (cb *committedBatches) dropCommitViews() {
 
 	for i := range cb.batches {
 		cb.batches[i].commitView = nil
+		cb.batches[i].signatures = withoutCommitView(cb.batches[i].signatures)
 	}
+}
+
+// withoutCommitView returns the signatures as made before commit signatures covered the view.
+func withoutCommitView(signatures []types.Signature) []types.Signature {
+	res := make([]types.Signature, 0, len(signatures))
+	for _, signature := range signatures {
+		signature.Value = nil
+		res = append(res, signature)
+	}
+	return res
 }
 
 func (cb *committedBatches) readAll(from *smartbftprotos.ViewMetadata) []committedBatch {
@@ -433,7 +453,9 @@ func (cb *committedBatches) readAll(from *smartbftprotos.ViewMetadata) []committ
 				Metadata: entry.record.Metadata,
 				Batch:    entry.record.Batch,
 			},
-			commitView: entry.commitView,
+			verificationSequence: entry.verificationSequence,
+			signatures:           entry.signatures,
+			commitView:           entry.commitView,
 		})
 	}
 	return res
