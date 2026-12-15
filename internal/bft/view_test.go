@@ -8,6 +8,7 @@ package bft_test
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1991,6 +1992,9 @@ func TestViewChecksTheViewOfPrevCommitSignatures(t *testing.T) {
 		{ID: 9, Value: []byte{3}, Msg: preparesFrom(1)},
 	}
 
+	// This node synced the previous decision with all four signatures, more than the quorum the leader has.
+	moreThanAQuorum := slices.Concat(withARemovedNode[:3], []types.Signature{{ID: 4, Value: []byte{3}, Msg: preparesFrom(1)}})
+
 	for _, test := range []struct {
 		description        string
 		prevMetadata       *protos.ViewMetadata
@@ -2039,6 +2043,20 @@ func TestViewChecksTheViewOfPrevCommitSignatures(t *testing.T) {
 			checkpointSigs:     withARemovedNode,
 			decisionsPerLeader: 1,
 			accepted:           true,
+		},
+		{
+			description:        "a checkpoint with more signatures than a quorum",
+			prevMetadata:       &protos.ViewMetadata{LatestSequence: 0, ViewId: 3},
+			prevCommits:        acknowledgingNode4[:3],
+			checkpointSigs:     moreThanAQuorum,
+			decisionsPerLeader: 1,
+			accepted:           true,
+		},
+		{
+			description:        "no previous commit signatures, and a checkpoint with a quorum",
+			prevMetadata:       &protos.ViewMetadata{LatestSequence: 0, ViewId: 3},
+			checkpointSigs:     moreThanAQuorum[:3],
+			decisionsPerLeader: 1,
 		},
 		{
 			description:        "the blacklist of all the signatures",

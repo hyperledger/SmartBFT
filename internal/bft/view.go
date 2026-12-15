@@ -735,16 +735,18 @@ func (v *View) verifyBlacklist(currVerificationSeq uint64, pendingBlacklist []ui
 
 	// There is an acknowledgement of each signer of the previous commit signatures that make the certificate valid,
 	// which are of the nodes (receivedCertifiedSignatures), so only the signatures of the nodes in the checkpoint count.
-	// After a reconfiguration, the checkpoint can have a signature of a node that was removed.
+	// After a reconfiguration, the checkpoint can have a signature of a node that was removed. A certificate the node
+	// collected has a quorum of signatures, but one it synced can have more, so no more than a quorum is required.
 	myNodesSignatures := 0
 	for _, sig := range myLastCommitSignatures {
 		if slices.Contains(v.NodesList, sig.GetSigner()) {
 			myNodesSignatures++
 		}
 	}
-	if v.blacklistingSupported(f, myLastCommitSignatures) && len(prepareAcknowledgements) < myNodesSignatures {
+	required := min(myNodesSignatures, v.Quorum)
+	if v.blacklistingSupported(f, myLastCommitSignatures) && len(prepareAcknowledgements) < required {
 		return fmt.Errorf("only %d out of %d required previous commits is included in pre-prepare",
-			len(prepareAcknowledgements), myNodesSignatures)
+			len(prepareAcknowledgements), required)
 	}
 
 	// We previously verified the previous commit signatures, now we need to ensure that the blacklist
