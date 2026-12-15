@@ -965,6 +965,69 @@ func TestASyncWithAReconfigKeepsTheView(t *testing.T) {
 	})
 }
 
+// TestASyncWithAReconfigLeavesTheCheckpointToStart makes sure that neither sync path certifies a checkpoint synced past
+// a reconfiguration with the nodes and the quorum from before it. The controller that starts next certifies it with
+// the new ones.
+func TestASyncWithAReconfigLeavesTheCheckpointToStart(t *testing.T) {
+	signedBy := func(ids ...uint64) []types.Signature {
+		signatures := make([]types.Signature, 0, len(ids))
+		for _, id := range ids {
+			signatures = append(signatures, types.Signature{ID: id, Value: []byte{5}})
+		}
+		return signatures
+	}
+	commitView := uint64(5)
+	for _, test := range []struct {
+		description string
+		nodes       []uint64 // before the reconfiguration
+		signatures  []types.Signature
+	}{
+		{description: "nodes were added", nodes: []uint64{1, 2, 3, 4}, signatures: signedBy(3, 4, 5, 6, 7)},
+		{description: "nodes were removed", nodes: []uint64{1, 2, 3, 4, 5, 6, 7}, signatures: signedBy(1, 2, 3)},
+	} {
+		quorum, _ := computeQuorum(uint64(len(test.nodes)))
+		t.Run(test.description+", sync", func(t *testing.T) {
+			controller := newSyncFixture(t, 10, 5, 11, 5).controller
+			synchronizer := controller.Synchronizer.(*stubSynchronizer)
+			synchronizer.response.Reconfig.InReplicatedDecisions = true
+			synchronizer.response.Latest.CommitView = &commitView
+			synchronizer.response.Latest.Signatures = test.signatures
+			controller.Verifier = viewInValueVerifier{}
+			controller.NodesList, controller.quorum = test.nodes, quorum
+			controller.currView = &View{Number: 5, abortChan: make(chan struct{})}
+			controller.stopChan = make(chan struct{})
+			controller.ViewChanger.stopChan = make(chan struct{})
+			withRecordingBuilder(t, controller)
+
+			controller.sync()
+
+			_, sigs := controller.Checkpoint.Get()
+			require.Equal(t, test.signatures, signaturesFromProto(sigs))
+		})
+		t.Run(test.description+", deliver of a synced decision", func(t *testing.T) {
+			decided := types.Proposal{Metadata: MarshalOrPanic(&protos.ViewMetadata{LatestSequence: 5, ViewId: 5})}
+			checkpoint := &types.Checkpoint{}
+			checkpoint.Set(decided, nil)
+			controller := &Controller{
+				Logger:     newQuietLogger(),
+				Checkpoint: checkpoint,
+				Verifier:   viewInValueVerifier{},
+				quorum:     quorum,
+				NodesList:  test.nodes,
+				Synchronizer: &stubSynchronizer{response: types.SyncResponse{
+					Latest:   types.Decision{Proposal: decided, CommitView: &commitView, Signatures: test.signatures},
+					Reconfig: types.ReconfigSync{InReplicatedDecisions: true},
+				}},
+			}
+
+			(&MutuallyExclusiveDeliver{C: controller}).Deliver(decided, nil)
+
+			_, sigs := checkpoint.Get()
+			require.Equal(t, test.signatures, signaturesFromProto(sigs))
+		})
+	}
+}
+
 // recordingComm records the messages sent to other nodes.
 type recordingComm struct {
 	stubComm
