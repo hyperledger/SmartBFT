@@ -1984,8 +1984,11 @@ func TestNodeInFlightIsCarriedIntoTheNextView(t *testing.T) {
 	// Re-connect the leader
 	nodes[0].Connect()
 
-	// Ensure that only nodes 1 to 3 have decided the in flight proposal
-	d1 := <-nodes[0].Delivered
+	// Ensure that only nodes 1 to 3 have decided the in flight proposal.
+	// Nodes 2 and 3 decide it in the new view. Check node 4 right after them
+	// and before waiting for node 1: node 1 missed the view change and node 4
+	// gets no commits, so both catch up only by syncing once they have been
+	// behind the leader's heartbeats for 10 ticks, and node 4 may sync first.
 	d2 := <-nodes[1].Delivered
 	d3 := <-nodes[2].Delivered
 	select {
@@ -1993,6 +1996,7 @@ func TestNodeInFlightIsCarriedIntoTheNextView(t *testing.T) {
 		t.Fatalf("Node 4 has committed but shouldn't have")
 	case <-time.After(time.Second):
 	}
+	d1 := <-nodes[0].Delivered
 
 	// Ensure all nodes that committed, committed the same decision
 	require.Equal(t, d1, d2)
