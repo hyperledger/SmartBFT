@@ -140,6 +140,11 @@ type View struct {
 // view then goes on with the proposal as a view restored from the write ahead log does: it sends its last vote for it
 // again and accepts no other proposal at that sequence. A proposal carried into the view is not resumed here, since
 // the controller restarts the view with it (Controller.carriedAt). It returns whether the view resumed the proposal.
+//
+// The view resumes the proposal also when it is restarted to rotate the leader, so a proposal of the earlier leader,
+// which it got just before the restart, keeps it from voting for one of the new leader there. Voting for both could
+// decide two proposals at that sequence. An honest leader doesn't propose once its decisions rotate it, so only a faulty
+// one can stall the view this way, until the nodes complain.
 func (v *View) resume(stopped *View) bool {
 	if stopped == nil || stopped.Number != v.Number || stopped.ProposalSequence != v.ProposalSequence || stopped.inFlightProposal == nil {
 		return false
@@ -147,6 +152,12 @@ func (v *View) resume(stopped *View) bool {
 	// A view that decided its proposal is at the next sequence, but still has the proposal it decided.
 	md := &protos.ViewMetadata{}
 	if err := proto.Unmarshal(stopped.inFlightProposal.Metadata, md); err != nil || !countsInView(md, v.Number) || md.GetLatestSequence() != v.ProposalSequence {
+		return false
+	}
+	// As changeView keeps a running view that counted at least the requested decisions, and restarts one that counted
+	// fewer, the view resumes the proposal only if it counted at least the decisions the view starts with. Otherwise it
+	// starts afresh, and refuses another proposal there (verifyProposal).
+	if md.GetDecisionsInView() < v.DecisionsInView {
 		return false
 	}
 
