@@ -6,6 +6,7 @@
 package bft
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -242,6 +243,226 @@ func TestSyncPastADecisionOfAnEarlierView(t *testing.T) {
 			require.Len(t, builder.views, 1)
 		})
 	}
+}
+
+// TestSyncKeepsWhetherTheDecisionHasACommitView makes sure that the checkpoint a sync sets says whether the signatures
+// of the synced decision include a view. They don't for a decision made before commit signatures covered the view.
+func TestSyncKeepsWhetherTheDecisionHasACommitView(t *testing.T) {
+	commitView := uint64(5)
+	for _, test := range []struct {
+		description string
+		commitView  *uint64
+	}{
+		{description: "without a commit view"},
+		{description: "with a commit view", commitView: &commitView},
+	} {
+		t.Run(test.description, func(t *testing.T) {
+			controller, _, _ := newRunningSyncController(t, 11, 0)
+			controller.Verifier = viewInValueVerifier{}
+			synchronizer := controller.Synchronizer.(*stubSynchronizer)
+			synchronizer.response.Latest.CommitView = test.commitView
+			if test.commitView != nil {
+				// the checkpoint starts at a decision without a commit view, so the sync has to change it
+				checkpoint, _ := controller.Checkpoint.Get()
+				controller.Checkpoint.SetDecision(types.Decision{Proposal: types.Proposal{Metadata: checkpoint.GetMetadata()}})
+				require.True(t, controller.Checkpoint.WithoutCommitView())
+			}
+
+			controller.sync()
+
+			require.Equal(t, test.commitView == nil, controller.Checkpoint.WithoutCommitView())
+		})
+	}
+}
+
+// TestSyncKeepsOnlyTheCertifiedSignatures makes sure that the checkpoint a sync sets keeps only the signatures that
+// make the decision's certificate valid, as a node that served the decision can add others. A decision whose signatures
+// have no view, or of another verification sequence, keeps its signatures. One whose signatures don't make a valid
+// certificate, counting only the signers that are nodes, keeps none.
+func TestSyncKeepsOnlyTheCertifiedSignatures(t *testing.T) {
+	commitView := uint64(5)
+	signatures, certified := dirtyCertificateOfView5()
+	withSigner := func(id uint64) (withIt, certifiedWithIt []types.Signature) {
+		sig := types.Signature{ID: id, Value: []byte{5}}
+		return append(append([]types.Signature(nil), signatures...), sig), append(append([]types.Signature(nil), certified...), sig)
+	}
+	withNode5, certifiedWithNode5 := withSigner(5)
+	withRemovedNode, _ := withSigner(9)
+	for _, test := range []struct {
+		description          string
+		commitView           *uint64
+		verificationSequence uint64
+		quorum               int               // if not 3
+		nodes                []uint64          // if not 1 to 5
+		signatures           []types.Signature // if not the dirty certificate
+		kept                 []types.Signature
+	}{
+		{description: "a decision made after the upgrade", commitView: &commitView, kept: certified},
+		{description: "a decision whose signatures have no view", kept: signatures},
+		{description: "a decision of another verification sequence", commitView: &commitView, verificationSequence: 1, kept: signatures},
+		{
+			// the node synced the decision itself, so the number of its signatures isn't bounded as when another node
+			// sends them
+			description: "a decision with more signatures than twice the nodes",
+			commitView:  &commitView,
+			signatures:  append(append([]types.Signature(nil), signatures...), signatures...),
+			kept:        certified,
+		},
+		{
+			// a reconfiguration made the quorum larger, but the verification sequence stayed
+			description: "a decision with fewer signers than the quorum",
+			commitView:  &commitView,
+			quorum:      4,
+		},
+		{
+			description: "a decision with as many signers as a larger quorum",
+			commitView:  &commitView,
+			quorum:      4,
+			signatures:  withNode5,
+			kept:        certifiedWithNode5,
+		},
+		{
+			// a node it sends the certificate to drops a signer that isn't a node
+			description: "a decision signed by a node that was removed",
+			commitView:  &commitView,
+			signatures:  withRemovedNode,
+			kept:        certified,
+		},
+		{
+			// a reconfiguration removed node 3, and the quorum stayed
+			description: "a decision with a quorum only with a node that was removed",
+			commitView:  &commitView,
+			nodes:       []uint64{1, 2, 4, 5},
+		},
+	} {
+		t.Run(test.description, func(t *testing.T) {
+			controller, _, _ := newRunningSyncController(t, 11, 0)
+			controller.quorum = 3
+			if test.quorum != 0 {
+				controller.quorum = test.quorum
+			}
+			controller.NodesList = []uint64{1, 2, 3, 4, 5}
+			if test.nodes != nil {
+				controller.NodesList = test.nodes
+			}
+			controller.Verifier = viewInValueVerifier{verificationSequence: test.verificationSequence}
+			synchronizer := controller.Synchronizer.(*stubSynchronizer)
+			synchronizer.response.Latest.CommitView = test.commitView
+			synchronizer.response.Latest.Signatures = signatures
+			if test.signatures != nil {
+				synchronizer.response.Latest.Signatures = test.signatures
+			}
+
+			controller.sync()
+
+			_, sigs := controller.Checkpoint.Get()
+			if test.kept == nil {
+				require.Empty(t, sigs)
+				return
+			}
+			require.Equal(t, test.kept, signaturesFromProto(sigs))
+		})
+	}
+}
+
+// TestStartKeepsOnlyTheCertifiedSignatures makes sure that the checkpoint the controller starts at keeps only the
+// signatures that make the decision's certificate valid, as the application may restart at a decision it synced.
+func TestStartKeepsOnlyTheCertifiedSignatures(t *testing.T) {
+	controller := newSyncFixture(t, 10, 5, 10, 5).controller
+	controller.Verifier = viewInValueVerifier{}
+	controller.currView = &View{Number: 5, abortChan: make(chan struct{})}
+	withRecordingBuilder(t, controller)
+	signatures, certified := dirtyCertificateOfView5()
+	controller.Checkpoint.Set(types.Proposal{Metadata: MarshalOrPanic(&protos.ViewMetadata{LatestSequence: 10, ViewId: 5})}, signatures)
+
+	controller.StartedWG = &sync.WaitGroup{}
+	controller.StartedWG.Add(1)
+	controller.Start(5, 11, 0, 0, false)
+	t.Cleanup(func() {
+		controller.close()
+		controller.controllerDone.Wait()
+	})
+
+	_, sigs := controller.Checkpoint.Get()
+	require.Equal(t, certified, signaturesFromProto(sigs))
+}
+
+// dirtyCertificateOfView5 returns the signatures of a certificate of view 5 to which a node that served it added
+// others, and the signatures that make it valid.
+func dirtyCertificateOfView5() (signatures, certified []types.Signature) {
+	signatures = []types.Signature{
+		{ID: 1, Value: []byte{5}},
+		{ID: 2, Value: []byte{5}},
+		{ID: 2, Value: []byte{5, 1}}, // a repeated signer
+		{ID: 3, Value: []byte{5}},
+		{ID: 4, Value: []byte{6}}, // another view
+		{ID: 4},                   // doesn't verify
+	}
+	return signatures, []types.Signature{signatures[0], signatures[1], signatures[3]}
+}
+
+// viewInValueVerifier verifies a signature whose value starts with the view it was made in, and rejects one with no
+// value, which has no view.
+type viewInValueVerifier struct {
+	noopVerifier
+	verificationSequence uint64
+}
+
+func (v viewInValueVerifier) VerificationSequence() uint64 {
+	return v.verificationSequence
+}
+
+func (viewInValueVerifier) VerifyConsenterSig(signature types.Signature, _ types.Proposal) (uint64, []byte, error) {
+	if len(signature.Value) == 0 {
+		return 0, nil, errors.New("no commit view")
+	}
+	return uint64(signature.Value[0]), nil, nil
+}
+
+// TestDeliverOfASyncedDecisionKeepsWhetherItHasACommitView makes sure that when a view change delivers a decision the
+// node already synced, the checkpoint it sets from the sync again tells a decision whose signatures don't include a
+// view.
+func TestDeliverOfASyncedDecisionKeepsWhetherItHasACommitView(t *testing.T) {
+	decided := types.Proposal{Metadata: MarshalOrPanic(&protos.ViewMetadata{LatestSequence: 5, ViewId: 1})}
+	checkpoint := &types.Checkpoint{}
+	checkpoint.Set(decided, nil)
+	controller := &Controller{
+		Logger:       newQuietLogger(),
+		Checkpoint:   checkpoint,
+		Synchronizer: &stubSynchronizer{response: types.SyncResponse{Latest: types.Decision{Proposal: decided}}},
+	}
+
+	(&MutuallyExclusiveDeliver{C: controller}).Deliver(decided, nil)
+
+	require.True(t, checkpoint.WithoutCommitView())
+}
+
+// TestDeliverOfASyncedDecisionKeepsOnlyTheCertifiedSignatures makes sure that when a view change delivers a decision
+// the node already synced, the checkpoint it sets from the sync keeps only the signatures that make the decision's
+// certificate valid.
+func TestDeliverOfASyncedDecisionKeepsOnlyTheCertifiedSignatures(t *testing.T) {
+	decided := types.Proposal{Metadata: MarshalOrPanic(&protos.ViewMetadata{LatestSequence: 5, ViewId: 5})}
+	commitView := uint64(5)
+	signatures, certified := dirtyCertificateOfView5()
+	checkpoint := &types.Checkpoint{}
+	checkpoint.Set(decided, nil)
+	controller := &Controller{
+		Logger:     newQuietLogger(),
+		Checkpoint: checkpoint,
+		Verifier:   viewInValueVerifier{},
+		quorum:     3,
+		NodesList:  []uint64{1, 2, 3, 4},
+		Synchronizer: &stubSynchronizer{response: types.SyncResponse{Latest: types.Decision{
+			Proposal:   decided,
+			CommitView: &commitView,
+			Signatures: signatures,
+		}}},
+	}
+
+	(&MutuallyExclusiveDeliver{C: controller}).Deliver(decided, nil)
+
+	_, sigs := checkpoint.Get()
+	require.Equal(t, certified, signaturesFromProto(sigs))
 }
 
 // TestChangeViewDoesNotRestartAViewThatIsAhead makes sure that a sync doesn't move a running view back. The view moves
@@ -581,7 +802,7 @@ func TestSyncIntoANewViewCarriesItsProposal(t *testing.T) {
 	newController := func(t *testing.T) (*Controller, *recordingProposerBuilder) {
 		controller := newSyncFixture(t, 10, 5, 10, 5).controller
 		controller.Comm.(*stateRespondingComm).carried = proposalToProto(*carried)
-		controller.Verifier = noopVerifier{}
+		controller.Verifier = viewInValueVerifier{}
 		controller.currView = &View{Number: 5, abortChan: make(chan struct{})}
 		return controller, withRecordingBuilder(t, controller)
 	}
@@ -598,7 +819,7 @@ func TestSyncIntoANewViewCarriesItsProposal(t *testing.T) {
 		// the synchronizer returns a decision at sequence 10, while the node already decided 12
 		controller := newSyncFixture(t, 12, 5, 10, 5).controller
 		controller.Comm.(*stateRespondingComm).carried = proposalToProto(*carried)
-		controller.Verifier = noopVerifier{}
+		controller.Verifier = viewInValueVerifier{}
 		controller.currView = &View{Number: 5, abortChan: make(chan struct{})}
 		_, _, _, syncCarried := controller.sync()
 		require.Nil(t, syncCarried, "the carried proposal is for a sequence the node already decided")
@@ -742,6 +963,69 @@ func TestASyncWithAReconfigKeepsTheView(t *testing.T) {
 		require.Equal(t, uint64(3), decisions, "with the decisions of the checkpoint")
 		require.Nil(t, carried)
 	})
+}
+
+// TestASyncWithAReconfigLeavesTheCheckpointToStart makes sure that neither sync path certifies a checkpoint synced past
+// a reconfiguration with the nodes and the quorum from before it. The controller that starts next certifies it with
+// the new ones.
+func TestASyncWithAReconfigLeavesTheCheckpointToStart(t *testing.T) {
+	signedBy := func(ids ...uint64) []types.Signature {
+		signatures := make([]types.Signature, 0, len(ids))
+		for _, id := range ids {
+			signatures = append(signatures, types.Signature{ID: id, Value: []byte{5}})
+		}
+		return signatures
+	}
+	commitView := uint64(5)
+	for _, test := range []struct {
+		description string
+		nodes       []uint64 // before the reconfiguration
+		signatures  []types.Signature
+	}{
+		{description: "nodes were added", nodes: []uint64{1, 2, 3, 4}, signatures: signedBy(3, 4, 5, 6, 7)},
+		{description: "nodes were removed", nodes: []uint64{1, 2, 3, 4, 5, 6, 7}, signatures: signedBy(1, 2, 3)},
+	} {
+		quorum, _ := computeQuorum(uint64(len(test.nodes)))
+		t.Run(test.description+", sync", func(t *testing.T) {
+			controller := newSyncFixture(t, 10, 5, 11, 5).controller
+			synchronizer := controller.Synchronizer.(*stubSynchronizer)
+			synchronizer.response.Reconfig.InReplicatedDecisions = true
+			synchronizer.response.Latest.CommitView = &commitView
+			synchronizer.response.Latest.Signatures = test.signatures
+			controller.Verifier = viewInValueVerifier{}
+			controller.NodesList, controller.quorum = test.nodes, quorum
+			controller.currView = &View{Number: 5, abortChan: make(chan struct{})}
+			controller.stopChan = make(chan struct{})
+			controller.ViewChanger.stopChan = make(chan struct{})
+			withRecordingBuilder(t, controller)
+
+			controller.sync()
+
+			_, sigs := controller.Checkpoint.Get()
+			require.Equal(t, test.signatures, signaturesFromProto(sigs))
+		})
+		t.Run(test.description+", deliver of a synced decision", func(t *testing.T) {
+			decided := types.Proposal{Metadata: MarshalOrPanic(&protos.ViewMetadata{LatestSequence: 5, ViewId: 5})}
+			checkpoint := &types.Checkpoint{}
+			checkpoint.Set(decided, nil)
+			controller := &Controller{
+				Logger:     newQuietLogger(),
+				Checkpoint: checkpoint,
+				Verifier:   viewInValueVerifier{},
+				quorum:     quorum,
+				NodesList:  test.nodes,
+				Synchronizer: &stubSynchronizer{response: types.SyncResponse{
+					Latest:   types.Decision{Proposal: decided, CommitView: &commitView, Signatures: test.signatures},
+					Reconfig: types.ReconfigSync{InReplicatedDecisions: true},
+				}},
+			}
+
+			(&MutuallyExclusiveDeliver{C: controller}).Deliver(decided, nil)
+
+			_, sigs := checkpoint.Get()
+			require.Equal(t, test.signatures, signaturesFromProto(sigs))
+		})
+	}
 }
 
 // recordingComm records the messages sent to other nodes.

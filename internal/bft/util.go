@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -269,6 +270,86 @@ func proposalFromProto(prop *protos.Proposal) types.Proposal {
 	}
 }
 
+// certifiedSignatures returns the signatures of a decision certificate that make it valid, and the auxiliary data of
+// each of their signers: the signatures that verify, one of each signer, of the lowest view in which a quorum of the
+// signers signed, and not before minView. A node that serves a decision can add signatures to it, so a signature that
+// doesn't verify, as one without a view, a repeated signer and a signature of another view are dropped rather than
+// reject the certificate. Every node that gets the same signatures takes the same ones.
+func certifiedSignatures(signatures []*protos.Signature, proposal types.Proposal, quorum int, minView uint64, verifier api.Verifier) ([]*protos.Signature, map[uint64][]byte, error) {
+	type verified struct {
+		signature *protos.Signature
+		aux       []byte
+	}
+	byView := make(map[uint64][]verified)
+	signers := make(map[uint64]map[uint64]struct{})
+	for _, sig := range signatures {
+		view, aux, err := verifier.VerifyConsenterSig(types.Signature{ID: sig.GetSigner(), Value: sig.GetValue(), Msg: sig.GetMsg()}, proposal)
+		if err != nil || view < minView {
+			continue
+		}
+		if _, repeated := signers[view][sig.GetSigner()]; repeated {
+			continue
+		}
+		if signers[view] == nil {
+			signers[view] = make(map[uint64]struct{})
+		}
+		signers[view][sig.GetSigner()] = struct{}{}
+		byView[view] = append(byView[view], verified{signature: sig, aux: aux})
+	}
+
+	var certificateView uint64
+	found := false
+	for view, verifiedInView := range byView {
+		if len(verifiedInView) >= quorum && (!found || view < certificateView) {
+			certificateView, found = view, true
+		}
+	}
+	if !found {
+		return nil, nil, fmt.Errorf("no view from %d has signatures of a quorum of %d signers, out of %d signatures", minView, quorum, len(signatures))
+	}
+
+	certified := make([]*protos.Signature, 0, len(byView[certificateView]))
+	aux := make(map[uint64][]byte, len(byView[certificateView]))
+	for _, v := range byView[certificateView] {
+		certified = append(certified, v.signature)
+		aux[v.signature.GetSigner()] = v.aux
+	}
+	return certified, aux, nil
+}
+
+// receivedCertifiedSignatures is certifiedSignatures for a certificate another node sent, which bounds how many
+// signatures it verifies: signatures of signers that aren't among the given nodes are dropped without verifying them,
+// and a certificate with more than two signatures for each of the nodes is rejected without verifying any. A
+// certificate whose signatures are all certified has at most one of each node. One may have more only if its decision
+// is of another verification sequence, such as a reconfiguration, whose signatures a node keeps as they are, and if
+// more than twice the nodes are added to it, the node that it is sent to doesn't take the decision and syncs instead.
+func receivedCertifiedSignatures(signatures []*protos.Signature, nodes []uint64, proposal types.Proposal, quorum int, minView uint64, verifier api.Verifier) ([]*protos.Signature, map[uint64][]byte, error) {
+	if len(signatures) > 2*len(nodes) {
+		return nil, nil, fmt.Errorf("there are %d signatures, more than twice the %d nodes", len(signatures), len(nodes))
+	}
+	return certifiedSignatures(nodesSignatures(signatures, nodes), proposal, quorum, minView, verifier)
+}
+
+// nodesSignatures returns the signatures whose signers are among the given nodes.
+func nodesSignatures(signatures []*protos.Signature, nodes []uint64) []*protos.Signature {
+	members := make([]*protos.Signature, 0, len(signatures))
+	for _, sig := range signatures {
+		if slices.Contains(nodes, sig.GetSigner()) {
+			members = append(members, sig)
+		}
+	}
+	return members
+}
+
+// signaturesFromProto returns the signatures in the given messages.
+func signaturesFromProto(sigs []*protos.Signature) []types.Signature {
+	signatures := make([]types.Signature, 0, len(sigs))
+	for _, sig := range sigs {
+		signatures = append(signatures, types.Signature{ID: sig.GetSigner(), Value: sig.GetValue(), Msg: sig.GetMsg()})
+	}
+	return signatures
+}
+
 // countsInView returns whether deciding a proposal with the given metadata counts as a decision in the given view. A
 // proposal carried from an earlier view keeps the metadata of that view, so it doesn't. Any other proposal counts, as it
 // did before proposals were carried.
@@ -335,6 +416,7 @@ type ProposalMaker struct {
 func (pm *ProposalMaker) NewProposer(leader, proposalSequence, viewNum, decisionsInView uint64, quorumSize int, carried *types.Proposal) (proposer Proposer, phase Phase, startsWith *types.Proposal) {
 	view := &View{
 		RetrieveCheckpoint: pm.Checkpoint.Get,
+		WithoutCommitView:  pm.Checkpoint.WithoutCommitView,
 		DecisionsPerLeader: pm.DecisionsPerLeader,
 		N:                  pm.N,
 		NodesList:          pm.NodesList,

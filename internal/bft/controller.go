@@ -169,6 +169,40 @@ func (c *Controller) blacklist() []uint64 {
 	return md.GetBlackList()
 }
 
+// certifyCheckpoint keeps in the checkpoint only the signatures of nodes that make its certificate valid, as a node it
+// sends them to does (receivedCertifiedSignatures). A decision the application restarts at or syncs may have more,
+// since a node that serves a decision can add signatures to it, and they would reach this node's view data and the
+// previous commit signatures it proposes with. After a reconfiguration, the decision that made it can have signatures
+// of nodes that were removed. A sync past a reconfiguration leaves the checkpoint as it is, since the controller still
+// has the nodes and the quorum from before it, and the controller that starts next certifies it. A decision whose signatures have no view is left as it is, and so is one of another verification
+// sequence, which the verifier may no longer verify.
+//
+// If the signatures don't make a valid certificate, the checkpoint keeps none. This happens after a reconfiguration
+// that grew the quorum or removed signers, unless the application advanced the verification sequence: the leader then
+// proposes with no previous commit signatures, rather than with ones the followers would refuse.
+func (c *Controller) certifyCheckpoint() {
+	if c.Checkpoint.WithoutCommitView() {
+		return
+	}
+	prop, sigs := c.Checkpoint.Get()
+	if len(sigs) == 0 || prop.GetVerificationSequence() != c.Verifier.VerificationSequence() {
+		return
+	}
+	md := &protos.ViewMetadata{}
+	if err := proto.Unmarshal(prop.GetMetadata(), md); err != nil {
+		c.Logger.Panicf("Failed unmarshalling the metadata of the checkpoint: %v", err)
+	}
+	certified, _, err := certifiedSignatures(nodesSignatures(sigs, c.NodesList), proposalFromProto(prop), c.quorum, md.GetViewId(), c.Verifier)
+	if err != nil {
+		c.Logger.Warnf("The signatures of the decision at sequence %d are invalid, so the checkpoint keeps none: %v", md.GetLatestSequence(), err)
+	}
+	if len(certified) == len(sigs) {
+		return
+	}
+	c.Logger.Infof("Keeping %d of the %d signatures of the decision at sequence %d", len(certified), len(sigs), md.GetLatestSequence())
+	c.Checkpoint.Set(proposalFromProto(prop), signaturesFromProto(certified))
+}
+
 func (c *Controller) latestSeq() uint64 {
 	prop, _ := c.Checkpoint.Get()
 	return c.sequenceOf(prop)
@@ -996,7 +1030,11 @@ func (c *Controller) sync() (viewNum uint64, seq uint64, decisions uint64, carri
 	if advanced {
 		c.Logger.Infof("Synchronizer returned with sequence %d while the controller is at sequence %d", latestDecisionSeq, controllerSequence)
 		c.Logger.Debugf("Node %d is setting the checkpoint after sync returned with view %d and seq %d", c.ID, latestDecisionViewNum, latestDecisionSeq)
-		c.Checkpoint.Set(latestDecision.Proposal, latestDecision.Signatures)
+		c.Checkpoint.SetDecision(latestDecision)
+		// After a reconfiguration, the controller that starts next certifies it with the new nodes and quorum.
+		if !syncResponse.Reconfig.InReplicatedDecisions {
+			c.certifyCheckpoint()
+		}
 		c.verificationSequence.Store(uint64(latestDecision.Proposal.VerificationSequence))
 		newProposalSequence = latestDecisionSeq + 1
 		// A decision of an earlier view than the controller's, made before the view changed or carried into it,
@@ -1251,6 +1289,7 @@ func (c *Controller) Start(startViewNumber uint64, startProposalSequence uint64,
 	c.Logger.Infof("Node %d runs protocol version %d, and accepts messages of versions %d to %d",
 		c.ID, types.ProtocolVersion, types.MinSupportedProtocolVersion, types.ProtocolVersion)
 	c.quorum = Q
+	c.certifyCheckpoint()
 
 	c.verificationSequence.Store(verificationSequence)
 
@@ -1454,7 +1493,11 @@ func (med *MutuallyExclusiveDeliver) Deliver(proposal types.Proposal, signature 
 		med.C.Logger.Infof("Attempted to deliver block %d via view change but meanwhile view change already synced to seq %d, "+
 			"returning result from sync", pendingProposalMetadata.GetLatestSequence(), latest)
 		syncResult := med.C.Synchronizer.Sync()
-		med.C.Checkpoint.Set(syncResult.Latest.Proposal, syncResult.Latest.Signatures)
+		med.C.Checkpoint.SetDecision(syncResult.Latest)
+		// After a reconfiguration, the controller that starts next certifies it with the new nodes and quorum.
+		if !syncResult.Reconfig.InReplicatedDecisions {
+			med.C.certifyCheckpoint()
+		}
 		return types.Reconfig{
 			CurrentNodes:     syncResult.Reconfig.CurrentNodes,
 			InLatestDecision: syncResult.Reconfig.InReplicatedDecisions,
