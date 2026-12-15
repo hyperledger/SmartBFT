@@ -154,10 +154,12 @@ func (v *View) resume(stopped *View) bool {
 	if err := proto.Unmarshal(stopped.inFlightProposal.Metadata, md); err != nil || !countsInView(md, v.Number) || md.GetLatestSequence() != v.ProposalSequence {
 		return false
 	}
-	// As changeView keeps a running view that counted at least the requested decisions, and restarts one that counted
-	// fewer, the view resumes the proposal only if it counted at least the decisions the view starts with. Otherwise it
-	// starts afresh, and refuses another proposal there (verifyProposal).
-	if md.GetDecisionsInView() < v.DecisionsInView {
+	// The view resumes the proposal only if it counted the decisions the view starts with, which the controller counts
+	// too, so that the two agree on the leader and on the metadata of the next proposals. Otherwise it starts afresh,
+	// and refuses another proposal there (checkInFlight).
+	if md.GetDecisionsInView() != v.DecisionsInView {
+		v.Logger.Infof("View %d doesn't resume the proposal with sequence %d, which counted %d decisions in the view, since it starts with %d",
+			v.Number, v.ProposalSequence, md.GetDecisionsInView(), v.DecisionsInView)
 		return false
 	}
 
@@ -169,7 +171,6 @@ func (v *View) resume(stopped *View) bool {
 	default:
 		return false
 	}
-	v.DecisionsInView = md.GetDecisionsInView()
 	v.inFlightProposal = stopped.inFlightProposal
 	v.inFlightRequests = stopped.inFlightRequests
 	v.beginPrePrepare = time.Now() // as a view restored from the write ahead log, it measures from the restart
@@ -687,12 +688,8 @@ func (v *View) verifyProposal(proposal types.Proposal, prevCommits []*protos.Sig
 		return nil, errors.New("verification sequence mismatch")
 	}
 
-	// The node may have voted for the proposal in flight, so it doesn't vote for another one there, unless the
-	// proposal in flight is of an earlier configuration, which a reconfiguration ended.
-	inFlight := v.InFlight.inFlightAt(v.Number, v.ProposalSequence)
-	if inFlight != nil && uint64(inFlight.VerificationSequence) == expectedSeq && inFlight.Digest() != proposal.Digest() {
-		v.Logger.Warnf("Already has another proposal in flight at view %d and sequence %d", v.Number, v.ProposalSequence)
-		return nil, errors.New("another proposal is in flight at this view and sequence")
+	if err := v.checkInFlight(proposal, expectedSeq); err != nil {
+		return nil, err
 	}
 
 	prepareAcknowledgements, err := v.verifyPrevCommitSignatures(prevCommits, expectedSeq)
@@ -733,11 +730,28 @@ func (v *View) verifyCarriedProposal(proposal types.Proposal, md *protos.ViewMet
 		return nil, fmt.Errorf("proposed in view %d, which is after view %d", md.GetViewId(), v.Number)
 	}
 
-	if expectedSeq := v.Verifier.VerificationSequence(); uint64(proposal.VerificationSequence) != expectedSeq {
+	expectedSeq := v.Verifier.VerificationSequence()
+	if uint64(proposal.VerificationSequence) != expectedSeq {
 		return nil, fmt.Errorf("verification sequence %d, expected %d", proposal.VerificationSequence, expectedSeq)
 	}
 
+	if err := v.checkInFlight(proposal, expectedSeq); err != nil {
+		return nil, err
+	}
+
 	return requests, nil
+}
+
+// checkInFlight returns an error if the node has another proposal in flight that it pre-prepared at the view's number
+// and sequence. The node may have voted for it, so it doesn't vote for another one there, unless the proposal in flight
+// is of an earlier configuration, which a reconfiguration ended.
+func (v *View) checkInFlight(proposal types.Proposal, verificationSeq uint64) error {
+	inFlight := v.InFlight.inFlightAt(v.Number, v.ProposalSequence)
+	if inFlight == nil || uint64(inFlight.VerificationSequence) != verificationSeq || inFlight.Digest() == proposal.Digest() {
+		return nil
+	}
+	v.Logger.Warnf("Already has another proposal in flight at view %d and sequence %d", v.Number, v.ProposalSequence)
+	return errors.New("another proposal is in flight at this view and sequence")
 }
 
 func (v *View) verifyPrevCommitSignatures(prevCommitSignatures []*protos.Signature, currVerificationSeq uint64) (map[uint64]*protos.PreparesFrom, error) {

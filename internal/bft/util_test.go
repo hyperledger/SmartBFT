@@ -688,16 +688,16 @@ func TestNewProposerResumesTheStoppedView(t *testing.T) {
 		decisions   uint64 // the decisions the new view starts with
 		phase       Phase
 	}{
-		{description: "proposed", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(1, 5), lastBroadcastSent: prepare}, seq: 5, phase: PROPOSED},
-		{description: "prepared", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(1, 5), lastBroadcastSent: commit}, seq: 5, phase: PREPARED},
+		{description: "proposed", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(1, 5), lastBroadcastSent: prepare}, seq: 5, decisions: 2, phase: PROPOSED},
+		{description: "prepared", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(1, 5), lastBroadcastSent: commit}, seq: 5, decisions: 2, phase: PREPARED},
 		{description: "no view before", seq: 5, phase: COMMITTED},
-		{description: "no vote sent", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(1, 5)}, seq: 5, phase: COMMITTED},
-		{description: "an earlier view", stopped: &View{Number: 0, ProposalSequence: 5, inFlightProposal: proposalAt(0, 5), lastBroadcastSent: prepare}, seq: 5, phase: COMMITTED},
-		{description: "a carried proposal", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(0, 5), lastBroadcastSent: prepare}, seq: 5, phase: COMMITTED},
-		{description: "another sequence", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(1, 5), lastBroadcastSent: prepare}, seq: 6, phase: COMMITTED},
-		{description: "the decisions it starts with", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(1, 5), lastBroadcastSent: prepare}, seq: 5, decisions: 2, phase: PROPOSED},
+		{description: "no vote sent", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(1, 5)}, seq: 5, decisions: 2, phase: COMMITTED},
+		{description: "an earlier view", stopped: &View{Number: 0, ProposalSequence: 5, inFlightProposal: proposalAt(0, 5), lastBroadcastSent: prepare}, seq: 5, decisions: 2, phase: COMMITTED},
+		{description: "a carried proposal", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(0, 5), lastBroadcastSent: prepare}, seq: 5, decisions: 2, phase: COMMITTED},
+		{description: "another sequence", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(1, 5), lastBroadcastSent: prepare}, seq: 6, decisions: 2, phase: COMMITTED},
 		{description: "fewer decisions than it starts with", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(1, 5), lastBroadcastSent: prepare}, seq: 5, decisions: 3, phase: COMMITTED},
-		{description: "decided", stopped: &View{Number: 1, ProposalSequence: 6, inFlightProposal: proposalAt(1, 5), lastBroadcastSent: commit}, seq: 6, phase: COMMITTED},
+		{description: "more decisions than it starts with", stopped: &View{Number: 1, ProposalSequence: 5, inFlightProposal: proposalAt(1, 5), lastBroadcastSent: prepare}, seq: 5, decisions: 1, phase: COMMITTED},
+		{description: "decided", stopped: &View{Number: 1, ProposalSequence: 6, inFlightProposal: proposalAt(1, 5), lastBroadcastSent: commit}, seq: 6, decisions: 2, phase: COMMITTED},
 	} {
 		t.Run(test.description, func(t *testing.T) {
 			state := &truncationRecordingState{}
@@ -724,7 +724,7 @@ func TestNewProposerResumesTheStoppedView(t *testing.T) {
 			require.Equal(t, truncations, state.truncateTo)
 			require.Same(t, test.stopped.inFlightProposal, view.inFlightProposal)
 			require.Same(t, test.stopped.lastBroadcastSent, view.lastBroadcastSent, "the view sends its last vote again")
-			require.Equal(t, uint64(2), view.DecisionsInView, "the decisions in the view come from the proposal")
+			require.Equal(t, uint64(2), view.DecisionsInView)
 		})
 	}
 }

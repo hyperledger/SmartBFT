@@ -458,8 +458,9 @@ func TestBadPrePrepare(t *testing.T) {
 
 // TestViewRefusesAnotherProposalAtTheSequenceInFlight makes sure that a view that already has a proposal in flight that
 // the node pre-prepared at the view's number and sequence, and may have voted for, doesn't vote for another proposal of
-// the leader there, and complains about the leader. This holds also for a carried proposal, which keeps the metadata of
-// an earlier view. A proposal in flight from an earlier view, or of an earlier configuration, doesn't stop the view.
+// the leader there, nor for another proposal carried into the view there, and complains. This holds also for a proposal
+// in flight that was carried, which keeps the metadata of an earlier view. A proposal in flight from an earlier view, or
+// of an earlier configuration, doesn't stop the view.
 func TestViewRefusesAnotherProposalAtTheSequenceInFlight(t *testing.T) {
 	inFlightProposal := func(metadata *protos.ViewMetadata, verificationSequence int64) types.Proposal {
 		return types.Proposal{Payload: []byte{9}, Metadata: bft.MarshalOrPanic(metadata), VerificationSequence: verificationSequence}
@@ -484,6 +485,7 @@ func TestViewRefusesAnotherProposalAtTheSequenceInFlight(t *testing.T) {
 	for _, test := range []struct {
 		description string
 		inFlight    *bft.InFlightData
+		carried     bool // the view starts with the proposal carried into it, instead of getting a pre-prepare
 		refused     bool
 	}{
 		{
@@ -503,6 +505,17 @@ func TestViewRefusesAnotherProposalAtTheSequenceInFlight(t *testing.T) {
 		{
 			description: "a proposal of an earlier configuration",
 			inFlight:    stored(inFlightProposal(&protos.ViewMetadata{ViewId: 1}, 0)),
+		},
+		{
+			description: "a proposal of the view, and another one carried into it",
+			inFlight:    stored(inFlightProposal(&protos.ViewMetadata{ViewId: 1}, 1)),
+			carried:     true,
+			refused:     true,
+		},
+		{
+			description: "a proposal of an earlier view, and another one carried into the view",
+			inFlight:    prePrepared(0, inFlightProposal(&protos.ViewMetadata{ViewId: 0}, 1)),
+			carried:     true,
 		},
 	} {
 		t.Run(test.description, func(t *testing.T) {
@@ -538,10 +551,16 @@ func TestViewRefusesAnotherProposalAtTheSequenceInFlight(t *testing.T) {
 				InMsgQSize:         40,
 				MetricsView:        api.NewMetricsView(&disabled.Provider{}),
 			}
+			if test.carried {
+				carried := proposal
+				view.Carried = &carried
+			}
 			view.Start()
 			defer view.Abort()
 
-			view.HandleMessage(1, prePrepare)
+			if !test.carried {
+				view.HandleMessage(1, prePrepare)
+			}
 			select {
 			case <-complained:
 				require.True(t, test.refused, "the view refused the proposal")
