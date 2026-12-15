@@ -172,8 +172,9 @@ func (v *View) resume(stopped *View) bool {
 
 // saveResumed saves the proposal that the view resumed again, and its commit if it is prepared, since a restart
 // restores a view in the middle of a proposal only from the records at the end of the write ahead log, and the
-// controller can save a new view record before it restarts the view. The proposal is saved as processProposal saves it:
-// unless it is prepared, it truncates the write ahead log.
+// controller can save a new view record before it restarts the view. Unless the view is prepared, the proposal
+// truncates the write ahead log, as in processProposal. A prepared view keeps the commit it saved before, so that
+// after a crash before it saves the commit again, the restored proposal is still prepared in the in-flight data.
 func (v *View) saveResumed() {
 	proposed := &protos.SavedMessage{
 		Content: &protos.SavedMessage_ProposedRecord{
@@ -183,7 +184,7 @@ func (v *View) saveResumed() {
 			},
 		},
 	}
-	if err := v.State.Save(proposed, !v.InFlight.IsPreparedProposal(*v.inFlightProposal)); err != nil {
+	if err := v.State.Save(proposed, v.Phase != PREPARED); err != nil {
 		v.Logger.Panicf("Failed to save message to state, error: %v", err)
 	}
 	if v.Phase != PREPARED {
@@ -669,16 +670,18 @@ func (v *View) verifyProposal(proposal types.Proposal, prevCommits []*protos.Sig
 		return nil, errors.New("invalid decisions in view")
 	}
 
-	// The node may have voted for the proposal in flight, so it doesn't vote for another one of this view there.
-	if inFlight := v.InFlight.inFlightAt(v.Number, v.ProposalSequence); inFlight != nil && inFlight.Digest() != proposal.Digest() {
-		v.Logger.Warnf("Already has another proposal of view %d at sequence %d in flight", v.Number, v.ProposalSequence)
-		return nil, errors.New("another proposal is in flight at this view and sequence")
-	}
-
 	expectedSeq := v.Verifier.VerificationSequence()
 	if uint64(proposal.VerificationSequence) != expectedSeq {
 		v.Logger.Warnf("Expected verification sequence %d but got %d", expectedSeq, proposal.VerificationSequence)
 		return nil, errors.New("verification sequence mismatch")
+	}
+
+	// The node may have voted for the proposal in flight, so it doesn't vote for another one there, unless the
+	// proposal in flight is of an earlier configuration, which a reconfiguration ended.
+	inFlight := v.InFlight.inFlightAt(v.Number, v.ProposalSequence)
+	if inFlight != nil && uint64(inFlight.VerificationSequence) == expectedSeq && inFlight.Digest() != proposal.Digest() {
+		v.Logger.Warnf("Already has another proposal in flight at view %d and sequence %d", v.Number, v.ProposalSequence)
+		return nil, errors.New("another proposal is in flight at this view and sequence")
 	}
 
 	prepareAcknowledgements, err := v.verifyPrevCommitSignatures(prevCommits, expectedSeq)

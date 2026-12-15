@@ -456,55 +456,102 @@ func TestBadPrePrepare(t *testing.T) {
 	}
 }
 
-// TestViewRefusesAnotherProposalAtTheSequenceInFlight makes sure that a view that already has a proposal of its view
-// in flight at its sequence, which it may have voted for, doesn't vote for another proposal of the leader there, and
-// complains about the leader.
+// TestViewRefusesAnotherProposalAtTheSequenceInFlight makes sure that a view that already has a proposal in flight that
+// the node pre-prepared at the view's number and sequence, and may have voted for, doesn't vote for another proposal of
+// the leader there, and complains about the leader. This holds also for a carried proposal, which keeps the metadata of
+// an earlier view. A proposal in flight from an earlier view, or of an earlier configuration, doesn't stop the view.
 func TestViewRefusesAnotherProposalAtTheSequenceInFlight(t *testing.T) {
-	inFlight := &bft.InFlightData{}
-	inFlight.StoreProposal(types.Proposal{Payload: []byte{9}, Metadata: proposal.Metadata, VerificationSequence: 1})
-
-	complained := make(chan struct{}, 1)
-	fd := &mocks.FailureDetector{}
-	fd.On("Complain", uint64(1), false).Run(func(mock.Arguments) { complained <- struct{}{} })
-	synchronizer := &mocks.Synchronizer{}
-	synchronizer.On("Sync")
-	verifier := &mocks.VerifierMock{}
-	verifier.On("VerifyProposal", mock.Anything).Return(nil, nil)
-	verifier.On("VerificationSequence").Return(uint64(1))
-	sent := make(chan *protos.Message, 10)
-	comm := &mocks.CommMock{}
-	comm.On("BroadcastConsensus", mock.Anything).Run(func(args mock.Arguments) { sent <- args.Get(0).(*protos.Message) })
-
-	view := &bft.View{
-		RetrieveCheckpoint: (&types.Checkpoint{}).Get,
-		Comm:               comm,
-		Verifier:           verifier,
-		SelfID:             3,
-		State:              &bft.StateRecorder{},
-		InFlight:           inFlight,
-		Logger:             zap.NewNop().Sugar(),
-		N:                  4,
-		NodesList:          []uint64{1, 2, 3, 4},
-		LeaderID:           1,
-		Quorum:             3,
-		Number:             1,
-		ProposalSequence:   0,
-		Sync:               synchronizer,
-		FailureDetector:    fd,
-		ViewSequences:      &atomic.Value{},
-		InMsgQSize:         40,
-		MetricsView:        api.NewMetricsView(&disabled.Provider{}),
+	inFlightProposal := func(metadata *protos.ViewMetadata, verificationSequence int64) types.Proposal {
+		return types.Proposal{Payload: []byte{9}, Metadata: bft.MarshalOrPanic(metadata), VerificationSequence: verificationSequence}
 	}
-	view.Start()
-	defer view.Abort()
+	prePrepared := func(view uint64, proposal types.Proposal) *bft.InFlightData {
+		inFlight := &bft.InFlightData{}
+		state := &bft.PersistedState{InFlightProposal: inFlight, Logger: zap.NewNop().Sugar(), WAL: &recordingWAL{}}
+		record := &protos.SavedMessage{Content: &protos.SavedMessage_ProposedRecord{ProposedRecord: &protos.ProposedRecord{
+			PrePrepare: &protos.PrePrepare{View: view, Seq: 0, Proposal: &protos.Proposal{
+				Payload: proposal.Payload, Metadata: proposal.Metadata, VerificationSequence: uint64(proposal.VerificationSequence),
+			}},
+		}}}
+		require.NoError(t, state.Save(record, true))
+		return inFlight
+	}
+	stored := func(proposal types.Proposal) *bft.InFlightData {
+		inFlight := &bft.InFlightData{}
+		inFlight.StoreProposal(proposal)
+		return inFlight
+	}
 
-	view.HandleMessage(1, prePrepare)
-	select {
-	case <-complained:
-	case m := <-sent:
-		require.Fail(t, "the view voted for another proposal", "it sent %v", m)
-	case <-time.After(time.Minute):
-		require.Fail(t, "the view did not complain")
+	for _, test := range []struct {
+		description string
+		inFlight    *bft.InFlightData
+		refused     bool
+	}{
+		{
+			description: "a proposal of the view",
+			inFlight:    stored(inFlightProposal(&protos.ViewMetadata{ViewId: 1}, 1)),
+			refused:     true,
+		},
+		{
+			description: "a proposal carried into the view",
+			inFlight:    prePrepared(1, inFlightProposal(&protos.ViewMetadata{ViewId: 0}, 1)),
+			refused:     true,
+		},
+		{
+			description: "a proposal of an earlier view",
+			inFlight:    prePrepared(0, inFlightProposal(&protos.ViewMetadata{ViewId: 0}, 1)),
+		},
+		{
+			description: "a proposal of an earlier configuration",
+			inFlight:    stored(inFlightProposal(&protos.ViewMetadata{ViewId: 1}, 0)),
+		},
+	} {
+		t.Run(test.description, func(t *testing.T) {
+			complained := make(chan struct{}, 1)
+			fd := &mocks.FailureDetector{}
+			fd.On("Complain", uint64(1), false).Run(func(mock.Arguments) { complained <- struct{}{} })
+			synchronizer := &mocks.Synchronizer{}
+			synchronizer.On("Sync")
+			verifier := &mocks.VerifierMock{}
+			verifier.On("VerifyProposal", mock.Anything).Return(nil, nil)
+			verifier.On("VerificationSequence").Return(uint64(1))
+			sent := make(chan *protos.Message, 10)
+			comm := &mocks.CommMock{}
+			comm.On("BroadcastConsensus", mock.Anything).Run(func(args mock.Arguments) { sent <- args.Get(0).(*protos.Message) })
+
+			view := &bft.View{
+				RetrieveCheckpoint: (&types.Checkpoint{}).Get,
+				Comm:               comm,
+				Verifier:           verifier,
+				SelfID:             3,
+				State:              &bft.StateRecorder{},
+				InFlight:           test.inFlight,
+				Logger:             zap.NewNop().Sugar(),
+				N:                  4,
+				NodesList:          []uint64{1, 2, 3, 4},
+				LeaderID:           1,
+				Quorum:             3,
+				Number:             1,
+				ProposalSequence:   0,
+				Sync:               synchronizer,
+				FailureDetector:    fd,
+				ViewSequences:      &atomic.Value{},
+				InMsgQSize:         40,
+				MetricsView:        api.NewMetricsView(&disabled.Provider{}),
+			}
+			view.Start()
+			defer view.Abort()
+
+			view.HandleMessage(1, prePrepare)
+			select {
+			case <-complained:
+				require.True(t, test.refused, "the view refused the proposal")
+			case m := <-sent:
+				require.False(t, test.refused, "the view voted for another proposal: it sent %v", m)
+				require.Equal(t, digest, m.GetPrepare().GetDigest())
+			case <-time.After(time.Minute):
+				require.Fail(t, "the view neither voted nor complained")
+			}
+		})
 	}
 }
 

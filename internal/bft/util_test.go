@@ -660,9 +660,20 @@ func TestNewProposerReportsTheCarriedProposalItStartsWith(t *testing.T) {
 	}
 }
 
+// truncationRecordingState restores nothing, and records the truncation flag of every record saved to it.
+type truncationRecordingState struct {
+	restoringState
+	truncateTo []bool
+}
+
+func (s *truncationRecordingState) Save(_ *protos.SavedMessage, truncateTo bool) error {
+	s.truncateTo = append(s.truncateTo, truncateTo)
+	return nil
+}
+
 // TestNewProposerResumesTheStoppedView makes sure that a view that restarts the view built before it, at the same
 // number and sequence, goes on with the proposal that view was in the middle of, if it was proposed in that view, and
-// otherwise starts afresh.
+// saves it again, and otherwise starts afresh.
 func TestNewProposerResumesTheStoppedView(t *testing.T) {
 	proposalAt := func(view, seq uint64) *types.Proposal {
 		return &types.Proposal{Payload: []byte{1}, Metadata: MarshalOrPanic(&protos.ViewMetadata{ViewId: view, LatestSequence: seq, DecisionsInView: 2})}
@@ -686,9 +697,10 @@ func TestNewProposerResumesTheStoppedView(t *testing.T) {
 		{description: "decided", stopped: &View{Number: 1, ProposalSequence: 6, inFlightProposal: proposalAt(1, 5), lastBroadcastSent: commit}, seq: 6, phase: COMMITTED},
 	} {
 		t.Run(test.description, func(t *testing.T) {
+			state := &truncationRecordingState{}
 			maker := &ProposalMaker{
 				Checkpoint:    &types.Checkpoint{},
-				State:         &restoringState{},
+				State:         state,
 				Logger:        zap.NewNop().Sugar(),
 				MetricsView:   api.NewMetricsView(&disabled.Provider{}),
 				ViewSequences: &atomic.Value{},
@@ -701,8 +713,12 @@ func TestNewProposerResumesTheStoppedView(t *testing.T) {
 			require.Same(t, view, maker.lastView, "the next view restarts this one")
 			if test.phase == COMMITTED {
 				require.Nil(t, view.inFlightProposal)
+				require.Empty(t, state.truncateTo, "the view saved records")
 				return
 			}
+			// Saved again at the end of the write ahead log: a prepared proposal keeps the commit saved before it.
+			truncations := map[Phase][]bool{PROPOSED: {true}, PREPARED: {false, false}}[test.phase]
+			require.Equal(t, truncations, state.truncateTo)
 			require.Same(t, test.stopped.inFlightProposal, view.inFlightProposal)
 			require.Same(t, test.stopped.lastBroadcastSent, view.lastBroadcastSent, "the view sends its last vote again")
 			require.Equal(t, uint64(2), view.DecisionsInView, "the decisions in the view come from the proposal")

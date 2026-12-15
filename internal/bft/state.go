@@ -58,7 +58,7 @@ func (ps *PersistedState) Save(msgToSave *protos.SavedMessage, truncateTo bool) 
 }
 
 func (ps *PersistedState) storeProposal(proposed *protos.ProposedRecord) {
-	ps.InFlightProposal.StoreProposal(proposalFromProto(proposed.GetPrePrepare().GetProposal()))
+	ps.InFlightProposal.storePrePrepare(proposed.GetPrePrepare())
 }
 
 func (ps *PersistedState) storePrepared(commitMsg *protos.Message) {
