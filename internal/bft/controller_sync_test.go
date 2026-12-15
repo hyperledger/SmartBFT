@@ -13,10 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hyperledger/SmartBFT/pkg/api"
+	"github.com/hyperledger/SmartBFT/pkg/metrics/disabled"
 	"github.com/hyperledger/SmartBFT/pkg/types"
 	protos "github.com/hyperledger/SmartBFT/smartbftprotos"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"google.golang.org/protobuf/proto"
 )
 
 // stubSynchronizer returns a fixed SyncResponse.
@@ -1064,4 +1067,195 @@ func TestStateTransferResponseCarriesTheProposal(t *testing.T) {
 			}
 		})
 	}
+}
+
+// votingVerifier accepts every proposal, and every commit signature as one of view 1.
+type votingVerifier struct {
+	acceptingVerifier
+}
+
+func (votingVerifier) VerifyConsenterSig(types.Signature, types.Proposal) (uint64, []byte, error) {
+	return 1, nil, nil
+}
+
+func (votingVerifier) AuxiliaryData([]byte) []byte { return nil }
+
+// fixedSigner signs every proposal with the same signature of the given node.
+type fixedSigner struct {
+	noopSigner
+	id uint64
+}
+
+func (s fixedSigner) SignProposal(types.ProposalInView, []byte) *types.Signature {
+	return &types.Signature{ID: s.id, Value: []byte{byte(s.id)}}
+}
+
+// decisionRecorder passes every decision of a view to the test.
+type decisionRecorder chan types.Proposal
+
+func (d decisionRecorder) Decide(proposal types.Proposal, _ []types.Signature, _ []types.RequestInfo) {
+	d <- proposal
+}
+
+// complaintRecorder passes every complaint of a view to the test, and its syncs do nothing.
+type complaintRecorder chan uint64
+
+func (c complaintRecorder) Complain(view uint64, _ bool) { c <- view }
+
+func (complaintRecorder) Sync() {}
+
+// newRestartingController returns a controller in view 1, led by node 2, whose views are built by a ProposalMaker that
+// saves to a write ahead log and shares the in-flight data with them, as in a node, and the channels the views
+// broadcast, decide and complain to.
+func newRestartingController(t *testing.T, id uint64) (*Controller, chan *protos.Message, decisionRecorder, complaintRecorder) {
+	controller, _ := newCarryingController(t)
+	controller.ID = id
+	controller.currViewNumber = 1
+	controller.quorum = 3
+	controller.InFlight = &InFlightData{}
+	comm := &broadcastingComm{sent: make(chan *protos.Message, 100)}
+	decisions := make(decisionRecorder, 10)
+	complaints := make(complaintRecorder, 10)
+	controller.ProposerBuilder = &ProposalMaker{
+		Checkpoint:      controller.Checkpoint,
+		State:           &PersistedState{InFlightProposal: controller.InFlight, Logger: controller.Logger, WAL: &appendingWAL{}},
+		InFlight:        controller.InFlight,
+		Logger:          controller.Logger,
+		Comm:            comm,
+		Verifier:        votingVerifier{},
+		Signer:          fixedSigner{id: id},
+		SelfID:          id,
+		Decider:         decisions,
+		FailureDetector: complaints,
+		Sync:            complaints,
+		MetricsView:     api.NewMetricsView(&disabled.Provider{}),
+		ViewSequences:   controller.ViewSequences,
+		N:               4,
+		NodesList:       []uint64{1, 2, 3, 4},
+		InMsqQSize:      100,
+	}
+	t.Cleanup(func() { controller.currView.Abort() })
+
+	return controller, comm.sent, decisions, complaints
+}
+
+// proposalInView1 returns a proposal of view 1 at sequence 5 with the given payload.
+func proposalInView1(payload byte) types.Proposal {
+	return types.Proposal{
+		Payload:  []byte{payload},
+		Metadata: MarshalOrPanic(&protos.ViewMetadata{ViewId: 1, LatestSequence: 5}),
+	}
+}
+
+func prePrepareInView1(proposal types.Proposal) *protos.Message {
+	return &protos.Message{Content: &protos.Message_PrePrepare{
+		PrePrepare: &protos.PrePrepare{View: 1, Seq: 5, Proposal: proposalToProto(proposal)},
+	}}
+}
+
+func prepareInView1(proposal types.Proposal) *protos.Message {
+	return &protos.Message{Content: &protos.Message_Prepare{
+		Prepare: &protos.Prepare{View: 1, Seq: 5, Digest: proposal.Digest()},
+	}}
+}
+
+func commitInView1(proposal types.Proposal, signer uint64) *protos.Message {
+	return &protos.Message{Content: &protos.Message_Commit{
+		Commit: &protos.Commit{
+			View: 1, Seq: 5, Digest: proposal.Digest(),
+			Signature: &protos.Signature{Signer: signer, Value: []byte{byte(signer)}},
+		},
+	}}
+}
+
+// nextVote returns the next prepare or commit that the view broadcasts.
+func nextVote(t *testing.T, broadcast <-chan *protos.Message) *protos.Message {
+	t.Helper()
+	for {
+		select {
+		case m := <-broadcast:
+			if m.GetPrepare() != nil || m.GetCommit() != nil {
+				return m
+			}
+		case <-time.After(time.Minute):
+			require.Fail(t, "the view sent no vote")
+			return nil
+		}
+	}
+}
+
+// TestRestartedViewKeepsItsProposal makes sure that a view that is restarted at the view and sequence where it is in
+// the middle of a proposal goes on with that proposal, as a view restored from the write ahead log does. The controller
+// restarts a view like this when a view change it joined stopped the view and didn't complete, and the sync after its
+// timeout found nothing newer. The view sends its vote for the proposal again, decides it, and doesn't vote for
+// another proposal of the leader there.
+func TestRestartedViewKeepsItsProposal(t *testing.T) {
+	first, second := proposalInView1(1), proposalInView1(2)
+
+	for _, phase := range []Phase{PROPOSED, PREPARED} {
+		t.Run(phase.String(), func(t *testing.T) {
+			controller, broadcast, decisions, complaints := newRestartingController(t, 3)
+			controller.startView(5, nil)
+
+			controller.currView.HandleMessage(2, prePrepareInView1(first))
+			vote := nextVote(t, broadcast)
+			require.Equal(t, prepareInView1(first).GetPrepare().GetDigest(), vote.GetPrepare().GetDigest())
+			if phase == PREPARED {
+				controller.currView.HandleMessage(1, prepareInView1(first))
+				controller.currView.HandleMessage(2, prepareInView1(first))
+				vote = nextVote(t, broadcast)
+				require.NotNil(t, vote.GetCommit())
+			}
+
+			// The view change stops the view without leaving it, and the sync after its timeout finds nothing newer, so
+			// the run loop restarts the view where it is.
+			controller.AbortView(1, nil)
+			controller.changeView(1, controller.runningViewSequence().ProposalSeq, controller.getCurrentDecisionsInView(), nil)
+
+			controller.currView.HandleMessage(2, prePrepareInView1(second))
+			for _, sender := range []uint64{1, 2} {
+				controller.currView.HandleMessage(sender, prepareInView1(first))
+				controller.currView.HandleMessage(sender, commitInView1(first, sender))
+			}
+			var voted bool
+			for {
+				select {
+				case decided := <-decisions:
+					require.True(t, sameProposal(first, decided), "the restarted view decided another proposal")
+					// the view sent its votes before it decided, but the test may not have read them yet
+					for len(broadcast) > 0 {
+						m := <-broadcast
+						require.NotEqual(t, second.Digest(), m.GetPrepare().GetDigest(), "the restarted view voted for another proposal")
+						voted = voted || proto.Equal(vote, m)
+					}
+					require.True(t, voted, "the restarted view did not send its vote again")
+					return
+				case m := <-broadcast:
+					require.NotEqual(t, second.Digest(), m.GetPrepare().GetDigest(), "the restarted view voted for another proposal")
+					voted = voted || proto.Equal(vote, m)
+				case <-complaints:
+					require.Fail(t, "the restarted view complained about the leader")
+				case <-time.After(time.Minute):
+					require.Fail(t, "the restarted view did not decide its proposal")
+				}
+			}
+		})
+	}
+}
+
+// TestRestartedLeaderKeepsItsProposal makes sure that the leader of a view that is restarted at the view and sequence
+// where it is in the middle of its own proposal doesn't take the leader token, so it doesn't propose another proposal
+// there.
+func TestRestartedLeaderKeepsItsProposal(t *testing.T) {
+	controller, broadcast, _, _ := newRestartingController(t, 2)
+	controller.startView(5, nil)
+	require.Len(t, controller.leaderToken, 1)
+	<-controller.leaderToken
+
+	controller.currView.Propose(proposalInView1(1))
+	require.NotNil(t, nextVote(t, broadcast).GetPrepare())
+
+	controller.AbortView(1, nil)
+	controller.changeView(1, controller.runningViewSequence().ProposalSeq, controller.getCurrentDecisionsInView(), nil)
+	require.Empty(t, controller.leaderToken, "the restarted leader takes the token to propose again")
 }

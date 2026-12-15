@@ -241,6 +241,23 @@ func (ifp *InFlightData) StoreProposal(prop types.Proposal) {
 	ifp.v = &inFlightProposalData{proposal: &p, prepared: prepared}
 }
 
+// inFlightAt returns the proposal in flight if it was proposed in the given view at the given sequence, or nil. A
+// proposal carried into a later view keeps the metadata of the view it was proposed in.
+func (ifp *InFlightData) inFlightAt(view, seq uint64) *types.Proposal {
+	if ifp == nil {
+		return nil
+	}
+	prop := ifp.InFlightProposal()
+	if prop == nil {
+		return nil
+	}
+	md := &protos.ViewMetadata{}
+	if err := proto.Unmarshal(prop.Metadata, md); err != nil || md.GetViewId() != view || md.GetLatestSequence() != seq {
+		return nil
+	}
+	return prop
+}
+
 // IsPreparedProposal returns whether the given proposal is the one in flight, and is prepared.
 func (ifp *InFlightData) IsPreparedProposal(prop types.Proposal) bool {
 	if ifp == nil {
@@ -410,6 +427,7 @@ type ProposalMaker struct {
 	ViewSequences      *atomic.Value
 	restoreOnceFromWAL sync.Once
 	Checkpoint         *types.Checkpoint
+	lastView           *View // the view built last, which has stopped when the next one is built
 }
 
 // NewProposer returns a new view, its phase, and the carried proposal it starts with (ProposerBuilder).
@@ -464,6 +482,15 @@ func (pm *ProposalMaker) NewProposer(leader, proposalSequence, viewNum, decision
 		view.Phase = COMMITTED
 		restoredCarried = nil
 	}
+
+	// A view restarted where the view it replaces was in the middle of a proposal goes on with it, as a view restored
+	// from the write ahead log does, since the node may have voted for it there. The write ahead log is restored only
+	// once, so the view replaced is where the proposal is.
+	if view.Phase == COMMITTED && view.resume(pm.lastView) {
+		pm.Logger.Infof("View %d is restarted in the middle of the proposal with sequence %d", view.Number, view.ProposalSequence)
+		view.saveResumed()
+	}
+	pm.lastView = view
 
 	// A view restored in the middle of a carried proposal starts with it. Otherwise it uses carried only if it isn't in
 	// the middle of a proposal and starts at carried's sequence, which the restore can have moved it past.

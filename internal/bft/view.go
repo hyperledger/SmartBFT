@@ -135,6 +135,65 @@ type View struct {
 	ViewSequences *atomic.Value
 }
 
+// resume puts the view in the middle of the proposal that the given view, which stopped and which this view restarts,
+// was in the middle of, if the given view has the same number and sequence and the proposal was proposed in it. The
+// view then goes on with the proposal as a view restored from the write ahead log does: it sends its last vote for it
+// again and accepts no other proposal at that sequence. A proposal carried into the view is not resumed here, since
+// the controller restarts the view with it (Controller.carriedAt). It returns whether the view resumed the proposal.
+func (v *View) resume(stopped *View) bool {
+	if stopped == nil || stopped.Number != v.Number || stopped.ProposalSequence != v.ProposalSequence || stopped.inFlightProposal == nil {
+		return false
+	}
+	// A view that decided its proposal is at the next sequence, but still has the proposal it decided.
+	md := &protos.ViewMetadata{}
+	if err := proto.Unmarshal(stopped.inFlightProposal.Metadata, md); err != nil || !countsInView(md, v.Number) || md.GetLatestSequence() != v.ProposalSequence {
+		return false
+	}
+
+	switch {
+	case stopped.lastBroadcastSent.GetCommit() != nil:
+		v.Phase = PREPARED
+	case stopped.lastBroadcastSent.GetPrepare() != nil:
+		v.Phase = PROPOSED
+	default:
+		return false
+	}
+	v.DecisionsInView = md.GetDecisionsInView()
+	v.inFlightProposal = stopped.inFlightProposal
+	v.inFlightRequests = stopped.inFlightRequests
+	v.beginPrePrepare = time.Now() // as a view restored from the write ahead log, it measures from the restart
+	v.lastBroadcastSent = stopped.lastBroadcastSent
+	v.myProposalSig = stopped.myProposalSig
+	v.currPrepareSent, v.currCommitSent = stopped.currPrepareSent, stopped.currCommitSent
+	v.prevPrepareSent, v.prevCommitSent = stopped.prevPrepareSent, stopped.prevCommitSent
+
+	return true
+}
+
+// saveResumed saves the proposal that the view resumed again, and its commit if it is prepared, since a restart
+// restores a view in the middle of a proposal only from the records at the end of the write ahead log, and the
+// controller can save a new view record before it restarts the view. The proposal is saved as processProposal saves it:
+// unless it is prepared, it truncates the write ahead log.
+func (v *View) saveResumed() {
+	proposed := &protos.SavedMessage{
+		Content: &protos.SavedMessage_ProposedRecord{
+			ProposedRecord: &protos.ProposedRecord{
+				PrePrepare: &protos.PrePrepare{View: v.Number, Seq: v.ProposalSequence, Proposal: proposalToProto(*v.inFlightProposal)},
+				Prepare:    v.createPrepare(v.ProposalSequence, *v.inFlightProposal).GetPrepare(),
+			},
+		},
+	}
+	if err := v.State.Save(proposed, !v.InFlight.IsPreparedProposal(*v.inFlightProposal)); err != nil {
+		v.Logger.Panicf("Failed to save message to state, error: %v", err)
+	}
+	if v.Phase != PREPARED {
+		return
+	}
+	if err := v.State.Save(&protos.SavedMessage{Content: &protos.SavedMessage_Commit{Commit: v.lastBroadcastSent}}, false); err != nil {
+		v.Logger.Panicf("Failed to save message to state, error: %v", err)
+	}
+}
+
 // Start starts the view
 func (v *View) Start() {
 	v.stopOnce = sync.Once{}
@@ -608,6 +667,12 @@ func (v *View) verifyProposal(proposal types.Proposal, prevCommits []*protos.Sig
 	if md.GetDecisionsInView() != v.DecisionsInView {
 		v.Logger.Warnf("Expected decisions in view %d but got %d", v.DecisionsInView, md.GetDecisionsInView())
 		return nil, errors.New("invalid decisions in view")
+	}
+
+	// The node may have voted for the proposal in flight, so it doesn't vote for another one of this view there.
+	if inFlight := v.InFlight.inFlightAt(v.Number, v.ProposalSequence); inFlight != nil && inFlight.Digest() != proposal.Digest() {
+		v.Logger.Warnf("Already has another proposal of view %d at sequence %d in flight", v.Number, v.ProposalSequence)
+		return nil, errors.New("another proposal is in flight at this view and sequence")
 	}
 
 	expectedSeq := v.Verifier.VerificationSequence()
