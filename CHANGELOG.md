@@ -12,7 +12,7 @@ v1.1.0, **not compatible with v1.0.3**. See
 [Upgrading to v1.1.1](#upgrading-to-v111) before you upgrade.
 
 > **Upgrading from v1.0.3 is breaking.** v1.1.1 includes every breaking change
-> of [v1.1.0](#v110---2026-12-15): protocol version 2, so the whole cluster must
+> of [v1.1.0](#v110---2026-12-16): protocol version 2, so the whole cluster must
 > be stopped and upgraded together, and the new signing API, so an application
 > built for v1.0.3 doesn't compile against v1.1.1. `go get -u` now moves you
 > from v1.0.3 straight to v1.1.1. To stay on v1.0.3, pin it as described in the
@@ -37,15 +37,28 @@ v1.1.0, **not compatible with v1.0.3**. See
 
 The two known issues of v1.1.0 are still open (#831, #832). A node restored or
 restarted in the middle of a proposal can wait at that sequence until a view
-change. They are minor, don't affect safety or the upgrade path, and need no
-operator action; see [v1.1.0](#v110---2026-12-15). Fixes are planned for a
+change. They don't affect safety; see [v1.1.0](#v110---2026-12-16). They don't
+affect the upgrade from v1.0.3 either, which drains traffic and stops all nodes
+first. They do affect a rolling upgrade from v1.1.0 under traffic, so follow
+the steps in [Upgrading to v1.1.1](#upgrading-to-v111). Fixes are planned for a
 later release.
 
 ### Upgrading to v1.1.1
 
-**From v1.1.0.** No application or configuration changes are needed, and
-v1.1.0 and v1.1.1 nodes can run in the same cluster. Upgrade the nodes one at a
-time.
+**From v1.1.0.** No configuration changes are needed, and v1.1.0 and v1.1.1
+nodes can run in the same cluster.
+
+1. **Check the application.** `VerifyProposal` is no longer called for a
+   carried proposal (see the change above), so `RequestsFromProposal` and
+   `Deliver` can get a proposal that `VerifyProposal` wasn't called with on
+   that node. Make sure the application doesn't rely on `VerifyProposal`
+   having run first, for example on state that it caches there and uses in
+   `Deliver`.
+2. **Upgrade the nodes one at a time.** After you restart a node, wait until it
+   decides again before you upgrade the next one. A node restarted in the
+   middle of a proposal can wait at that sequence until a view change (#831,
+   #832). If you stop another node while it waits, a cluster that tolerates
+   only one fault, such as four nodes, can't decide until a view change.
 
 **From v1.0.3.** You don't need to upgrade to v1.1.0 first. Follow the v1.1.0
 [Upgrade instructions](#upgrade-instructions), with v1.1.1 in place of v1.1.0.
@@ -65,7 +78,7 @@ In short:
 rolling upgrade is fine for that step), then follow the steps for v1.0.3. Never
 run a node older than v1.0.3 together with v1.1.1 nodes.
 
-## [v1.1.0] - 2026-12-15
+## [v1.1.0] - 2026-12-16
 
 This release fixes how a proposal found during a view change is carried into
 the next view and committed there. It also makes view changes, restarts and
@@ -218,7 +231,7 @@ instructions drain traffic before the nodes are shut down, so no proposal is in
 flight when they restart. A cluster with client traffic recovers on its own,
 because the request timeouts trigger a view change. Only an idle cluster may
 wait until new requests arrive. No operator action is needed. Fixes are planned
-for v1.1.1.
+for a later release.
 
 - A node restored or restarted in the middle of a proposal can wait at that
   sequence until a view change, since peers that already have its vote don't
