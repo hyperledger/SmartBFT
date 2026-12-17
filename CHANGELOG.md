@@ -4,6 +4,20 @@ All notable changes to SmartBFT are documented in this file.
 
 ## [Unreleased]
 
+## [v1.1.1] - 2026-12-17
+
+This release stops a view from asking the application to verify a proposal
+again after a view change carried it in. It is compatible with v1.1.0, but, like
+v1.1.0, **not compatible with v1.0.3**. See
+[Upgrading to v1.1.1](#upgrading-to-v111) before you upgrade.
+
+> **Upgrading from v1.0.3 is breaking.** v1.1.1 includes every breaking change
+> of [v1.1.0](#v110---2026-12-16): protocol version 2, so the whole cluster must
+> be stopped and upgraded together, and the new signing API, so an application
+> built for v1.0.3 doesn't compile against v1.1.1. `go get -u` now moves you
+> from v1.0.3 straight to v1.1.1. To stay on v1.0.3, pin it as described in the
+> v1.1.0 notes.
+
 ### Changed
 
 - **A carried proposal isn't verified again.** A proposal that a view change
@@ -16,9 +30,56 @@ All notable changes to SmartBFT are documented in this file.
   With a `VerifyProposal` that gives the same result on every node, this makes
   no difference. Otherwise a carried proposal may be decided that most honest
   nodes would reject, and `RequestsFromProposal` and `Application.Deliver` may
-  get a proposal that `VerifyProposal` wasn't called with on that node. (#833)
+  get a proposal that `VerifyProposal` wasn't called with on that node.
+  (#833, #834)
 
-## [v1.1.0] - 2026-12-15
+### Known issues
+
+The two known issues of v1.1.0 are still open (#831, #832). A node restored or
+restarted in the middle of a proposal can wait at that sequence until a view
+change. They don't affect safety; see [v1.1.0](#v110---2026-12-16). They don't
+affect the upgrade from v1.0.3 either, which drains traffic and stops all nodes
+first. They do affect a rolling upgrade from v1.1.0 under traffic, so follow
+the steps in [Upgrading to v1.1.1](#upgrading-to-v111). Fixes are planned for a
+later release.
+
+### Upgrading to v1.1.1
+
+**From v1.1.0.** No configuration changes are needed, and v1.1.0 and v1.1.1
+nodes can run in the same cluster.
+
+1. **Check the application.** `VerifyProposal` is no longer called for a
+   carried proposal (see the change above), so `RequestsFromProposal` and
+   `Deliver` can get a proposal that `VerifyProposal` wasn't called with on
+   that node. Make sure the application doesn't rely on `VerifyProposal`
+   having run first, for example on state that it caches there and uses in
+   `Deliver`.
+2. **Upgrade the nodes one at a time.** After you restart a node, wait until it
+   decides again, or until its last decision matches the other nodes', before
+   you upgrade the next one. A node restarted in the middle of a proposal can
+   wait at that sequence until a view change (#831, #832). If you stop another
+   node while it waits, a cluster that tolerates only one fault, such as four
+   nodes, can't decide until a view change.
+
+**From v1.0.3.** You don't need to upgrade to v1.1.0 first. Follow the v1.1.0
+[Upgrade instructions](#upgrade-instructions), with v1.1.1 in place of v1.1.0.
+In short:
+
+1. **Update the application to the new signing API** of
+   [v1.1.0](#commit-signatures-cover-the-commit-view-820-821). Also read the
+   change above: `VerifyProposal` isn't called for a carried proposal.
+2. **Stop all v1.0.3 nodes in a consistent state.** Drain submission traffic,
+   verify that all nodes have reached the same last decision, and only then
+   shut them all down. No v1.0.3 node can run while any v1.1.1 node is running.
+3. **Back up the application layer.** This is recommended.
+4. **Upgrade all nodes** to v1.1.1.
+5. **Restart the network.**
+
+**From a version older than v1.0.3.** First upgrade every node to v1.0.3 (a
+rolling upgrade is fine for that step), then follow the steps for v1.0.3. Never
+run a node older than v1.0.3 together with v1.1.1 nodes.
+
+## [v1.1.0] - 2026-12-16
 
 This release fixes how a proposal found during a view change is carried into
 the next view and committed there. It also makes view changes, restarts and
@@ -171,7 +232,7 @@ instructions drain traffic before the nodes are shut down, so no proposal is in
 flight when they restart. A cluster with client traffic recovers on its own,
 because the request timeouts trigger a view change. Only an idle cluster may
 wait until new requests arrive. No operator action is needed. Fixes are planned
-for v1.1.1.
+for a later release.
 
 - A node restored or restarted in the middle of a proposal can wait at that
   sequence until a view change, since peers that already have its vote don't
@@ -226,5 +287,6 @@ protocol, which is not safe.
 4. **Upgrade all nodes** to v1.1.0.
 5. **Restart the network.**
 
-[Unreleased]: https://github.com/hyperledger/SmartBFT/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/hyperledger/SmartBFT/compare/v1.1.1...HEAD
+[v1.1.1]: https://github.com/hyperledger/SmartBFT/compare/v1.1.0...v1.1.1
 [v1.1.0]: https://github.com/hyperledger/SmartBFT/compare/v1.0.3...v1.1.0
