@@ -57,8 +57,11 @@ type Signer interface {
 
 // Verifier validates data and verifies signatures.
 type Verifier interface {
-	// VerifyProposal verifies the given proposal and returns the included requests' info. It isn't called for a proposal
-	// that a view change carries into the next view, which an honest node already verified: RequestsFromProposal is.
+	// VerifyProposal verifies the given proposal and returns the included requests' info.
+	// It isn't called for a proposal that a view change carries into the next view: RequestsFromProposal is. A carried
+	// proposal can be decided once a single honest node accepted it, where any other proposal needs more than f honest
+	// nodes. If VerifyProposal can give different results on different nodes, for example because it checks the time,
+	// a carried proposal may be decided that most honest nodes would reject.
 	VerifyProposal(proposal bft.Proposal) ([]bft.RequestInfo, error)
 	// VerifyRequest verifies the given request and returns its info.
 	VerifyRequest(val []byte) (bft.RequestInfo, error)
@@ -70,7 +73,8 @@ type Verifier interface {
 	VerifySignature(signature bft.Signature) error
 	// VerificationSequence returns the current verification sequence.
 	VerificationSequence() uint64
-	// RequestsFromProposal returns from the given proposal the included requests' info
+	// RequestsFromProposal returns from the given proposal the included requests' info. The proposal may be one that
+	// VerifyProposal wasn't called with on this node, such as a carried proposal, which Application.Deliver then gets.
 	RequestsFromProposal(proposal bft.Proposal) []bft.RequestInfo
 	// AuxiliaryData extracts the auxiliary data from a signature's message. It must also extract it from the message of
 	// a signature made before commit signatures covered the view: a node that restarts after it sent such a commit

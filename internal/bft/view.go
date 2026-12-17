@@ -714,15 +714,14 @@ func (v *View) verifyProposal(proposal types.Proposal, prevCommits []*protos.Sig
 // proposal keeps the metadata of the view it was proposed in, which can't be a later one, and has no previous commit
 // signatures, so the checks of verifyProposal that depend on them don't apply.
 //
-// The application doesn't verify a carried proposal again. More than f nodes reported it in flight, in the view data
-// of the new view or in the state of the view that a sync joins, so an honest node verified it when it was proposed,
-// after the same previous decision. As in PBFT, a proposal that a new view carries is accepted without validating it
-// again. The application may no longer accept it: its verification may depend on the time, or the node may have
-// already appended it. If the nodes refused it, they would complain about the new view and carry it into the next one,
-// so it might never be decided.
+// The application doesn't verify a carried proposal again. A new view carries it only if more than f nodes reported it
+// in flight in their view data, and a sync takes it only from more than f nodes whose view started with it. So an
+// honest node verified it when it was proposed, after the same previous decision. That is one honest node, where a
+// proposal decided in its own view was verified by more than f of them. If the verification gives the same result on
+// every node, as PBFT assumes, this makes no difference. The application may no longer accept the proposal: its
+// verification may depend on the time, or the node may have already appended it. If the nodes refused it, they would
+// complain about the new view and carry it into the next one, so it might never be decided.
 func (v *View) verifyCarriedProposal(proposal types.Proposal, md *protos.ViewMetadata) ([]types.RequestInfo, error) {
-	requests := v.Verifier.RequestsFromProposal(proposal)
-
 	if md.GetViewId() > v.Number {
 		return nil, fmt.Errorf("proposed in view %d, which is after view %d", md.GetViewId(), v.Number)
 	}
@@ -736,7 +735,7 @@ func (v *View) verifyCarriedProposal(proposal types.Proposal, md *protos.ViewMet
 		return nil, err
 	}
 
-	return requests, nil
+	return v.Verifier.RequestsFromProposal(proposal), nil
 }
 
 // checkInFlight returns an error if the node has another proposal in flight that it pre-prepared at the view's number

@@ -1865,7 +1865,7 @@ func savedRecord(t *testing.T, entry []byte) *protos.SavedMessage {
 
 // TestViewStartsWithACarriedProposal makes sure that a view with a proposal carried from an earlier view starts with
 // it at its first sequence, as if the leader had proposed it: the view saves it as a pre-prepare of this view, sends a
-// prepare for it, signs its commit with this view, and decides it with its bytes unchanged. The metadata of the earlier view doesn't make the view
+// prepare for it, signs its commit with this view, and decides it with its bytes unchanged and its requests. The metadata of the earlier view doesn't make the view
 // reject it, and the leader doesn't send a pre-prepare for it. The proposal was prepared in the earlier view, so the
 // commit record that proves it stays in the write ahead log. Its decision doesn't count as a decision in the view.
 func TestViewStartsWithACarriedProposal(t *testing.T) {
@@ -1919,14 +1919,19 @@ func TestViewStartsWithACarriedProposal(t *testing.T) {
 			comm.On("BroadcastConsensus", mock.Anything).Run(func(args mock.Arguments) {
 				sent <- args.Get(0).(*protos.Message)
 			})
-			decided := make(chan types.Proposal, 1)
+			type decision struct {
+				proposal types.Proposal
+				requests []types.RequestInfo
+			}
+			decided := make(chan decision, 1)
 			decider := &mocks.Decider{}
 			decider.On("Decide", mock.Anything, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
-				decided <- args.Get(0).(types.Proposal)
+				decided <- decision{proposal: args.Get(0).(types.Proposal), requests: args.Get(2).([]types.RequestInfo)}
 			})
+			requests := []types.RequestInfo{{ID: "1", ClientID: "client"}}
 			verifier := &mocks.VerifierMock{}
 			verifier.On("VerificationSequence").Return(uint64(1))
-			verifier.On("RequestsFromProposal", mock.Anything).Return(nil)
+			verifier.On("RequestsFromProposal", carriedProposal).Return(requests)
 			verifier.On("VerifyConsenterSig", mock.Anything, mock.Anything).Return(uint64(2), nil, nil)
 			view := newCarryingView(test.selfID, carriedProposal, comm, verifier)
 			view.Decider = decider
@@ -1949,8 +1954,9 @@ func TestViewStartsWithACarriedProposal(t *testing.T) {
 			view.HandleMessage(2, commitFrom(2))
 			view.HandleMessage(3, commitFrom(3))
 			select {
-			case proposal := <-decided:
-				require.Equal(t, carriedProposal, proposal)
+			case decision := <-decided:
+				require.Equal(t, carriedProposal, decision.proposal)
+				require.Equal(t, requests, decision.requests, "the decision must remove the proposal's requests from the pool")
 			case <-time.After(time.Minute):
 				require.Fail(t, "the view did not decide")
 			}
@@ -2519,7 +2525,8 @@ func TestViewIgnoresACarriedProposalOfAnotherSequence(t *testing.T) {
 }
 
 // TestViewComplainsAboutABadCarriedProposal makes sure that a view still checks the verification sequence and the
-// view of a carried proposal, and complains and syncs instead of preparing it if they are wrong.
+// view of a carried proposal, and complains and syncs instead of preparing it if they are wrong. It doesn't ask the
+// application for the requests of a proposal it refuses.
 func TestViewComplainsAboutABadCarriedProposal(t *testing.T) {
 	otherVerificationSequence := carriedProposal
 	otherVerificationSequence.VerificationSequence = 2
@@ -2546,7 +2553,6 @@ func TestViewComplainsAboutABadCarriedProposal(t *testing.T) {
 			synchronizer.On("Sync").Run(func(mock.Arguments) { synced <- struct{}{} })
 			verifier := &mocks.VerifierMock{}
 			verifier.On("VerificationSequence").Return(uint64(1))
-			verifier.On("RequestsFromProposal", mock.Anything).Return(nil)
 			view := newCarryingView(4, test.carried, &mocks.CommMock{}, verifier)
 			view.FailureDetector = fd
 			view.Sync = synchronizer

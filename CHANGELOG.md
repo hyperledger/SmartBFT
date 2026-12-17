@@ -6,12 +6,17 @@ All notable changes to SmartBFT are documented in this file.
 
 ### Changed
 
-- A proposal that a view change carries into the next view isn't passed to
-  `Verifier.VerifyProposal` again; the view takes its requests from
-  `Verifier.RequestsFromProposal`. More than f nodes held it in flight, so an
-  honest node already verified it, as in PBFT. An application whose
-  verification depends on the time, and rejects the proposal later, no longer
-  keeps the nodes from deciding it.
+- **A carried proposal isn't verified again.** A proposal that a view change
+  carries into the next view isn't passed to `Verifier.VerifyProposal` again;
+  the view takes its requests from `Verifier.RequestsFromProposal`. An
+  application whose verification depends on the time, and rejects the
+  proposal later, no longer keeps the nodes from deciding it. More than f
+  nodes held it in flight, so at least one honest node verified it. Other
+  proposals are verified by more than f honest nodes before they are decided.
+  With a `VerifyProposal` that gives the same result on every node, this makes
+  no difference. Otherwise a carried proposal may be decided that most honest
+  nodes would reject, and `RequestsFromProposal` and `Application.Deliver` may
+  get a proposal that `VerifyProposal` wasn't called with on that node. (#833)
 
 ## [v1.1.0] - 2026-12-15
 
