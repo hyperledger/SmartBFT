@@ -55,10 +55,11 @@ nodes can run in the same cluster.
    having run first, for example on state that it caches there and uses in
    `Deliver`.
 2. **Upgrade the nodes one at a time.** After you restart a node, wait until it
-   decides again before you upgrade the next one. A node restarted in the
-   middle of a proposal can wait at that sequence until a view change (#831,
-   #832). If you stop another node while it waits, a cluster that tolerates
-   only one fault, such as four nodes, can't decide until a view change.
+   decides again, or until its last decision matches the other nodes', before
+   you upgrade the next one. A node restarted in the middle of a proposal can
+   wait at that sequence until a view change (#831, #832). If you stop another
+   node while it waits, a cluster that tolerates only one fault, such as four
+   nodes, can't decide until a view change.
 
 **From v1.0.3.** You don't need to upgrade to v1.1.0 first. Follow the v1.1.0
 [Upgrade instructions](#upgrade-instructions), with v1.1.1 in place of v1.1.0.
