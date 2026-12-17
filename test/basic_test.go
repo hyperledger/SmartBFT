@@ -1576,7 +1576,9 @@ func TestGradualStart(t *testing.T) {
 	if err := proto.Unmarshal(d1.Metadata, md); err != nil {
 		require.NoError(t, err)
 	}
-	require.Equal(t, uint64(1), md.GetViewId()) // view was changed
+	// The view was changed. A follower that starts view 1 after the new leader sent its pre-prepare loses it, and then
+	// the nodes decide in a later view.
+	require.GreaterOrEqual(t, md.GetViewId(), uint64(1))
 	require.Equal(t, uint64(4), md.GetLatestSequence())
 
 	d2 = <-n2.Delivered
