@@ -2,6 +2,17 @@
 
 All notable changes to SmartBFT are documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- A proposal that a view change carries into the next view isn't passed to
+  `Verifier.VerifyProposal` again; the view takes its requests from
+  `Verifier.RequestsFromProposal`. More than f nodes held it in flight, so an
+  honest node already verified it, as in PBFT. An application whose
+  verification depends on the time, and rejects the proposal later, no longer
+  keeps the nodes from deciding it.
+
 ## [v1.1.0] - 2026-12-15
 
 This release fixes how a proposal found during a view change is carried into
@@ -210,4 +221,5 @@ protocol, which is not safe.
 4. **Upgrade all nodes** to v1.1.0.
 5. **Restart the network.**
 
+[Unreleased]: https://github.com/hyperledger/SmartBFT/compare/v1.1.0...HEAD
 [v1.1.0]: https://github.com/hyperledger/SmartBFT/compare/v1.0.3...v1.1.0

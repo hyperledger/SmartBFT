@@ -57,7 +57,8 @@ type Signer interface {
 
 // Verifier validates data and verifies signatures.
 type Verifier interface {
-	// VerifyProposal verifies the given proposal and returns the included requests' info.
+	// VerifyProposal verifies the given proposal and returns the included requests' info. It isn't called for a proposal
+	// that a view change carries into the next view, which an honest node already verified: RequestsFromProposal is.
 	VerifyProposal(proposal bft.Proposal) ([]bft.RequestInfo, error)
 	// VerifyRequest verifies the given request and returns its info.
 	VerifyRequest(val []byte) (bft.RequestInfo, error)
