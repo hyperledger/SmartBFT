@@ -4,6 +4,20 @@ All notable changes to SmartBFT are documented in this file.
 
 ## [Unreleased]
 
+## [v1.1.1] - 2026-12-17
+
+This release stops a view from asking the application to verify a proposal
+again after a view change carried it in. It is compatible with v1.1.0, but, like
+v1.1.0, **not compatible with v1.0.3**. See
+[Upgrading to v1.1.1](#upgrading-to-v111) before you upgrade.
+
+> **Upgrading from v1.0.3 is breaking.** v1.1.1 includes every breaking change
+> of [v1.1.0](#v110---2026-12-15): protocol version 2, so the whole cluster must
+> be stopped and upgraded together, and the new signing API, so an application
+> built for v1.0.3 doesn't compile against v1.1.1. `go get -u` now moves you
+> from v1.0.3 straight to v1.1.1. To stay on v1.0.3, pin it as described in the
+> v1.1.0 notes.
+
 ### Changed
 
 - **A carried proposal isn't verified again.** A proposal that a view change
@@ -16,7 +30,40 @@ All notable changes to SmartBFT are documented in this file.
   With a `VerifyProposal` that gives the same result on every node, this makes
   no difference. Otherwise a carried proposal may be decided that most honest
   nodes would reject, and `RequestsFromProposal` and `Application.Deliver` may
-  get a proposal that `VerifyProposal` wasn't called with on that node. (#833)
+  get a proposal that `VerifyProposal` wasn't called with on that node.
+  (#833, #834)
+
+### Known issues
+
+The two known issues of v1.1.0 are still open (#831, #832). A node restored or
+restarted in the middle of a proposal can wait at that sequence until a view
+change. They are minor, don't affect safety or the upgrade path, and need no
+operator action; see [v1.1.0](#v110---2026-12-15). Fixes are planned for a
+later release.
+
+### Upgrading to v1.1.1
+
+**From v1.1.0.** No application or configuration changes are needed, and
+v1.1.0 and v1.1.1 nodes can run in the same cluster. Upgrade the nodes one at a
+time.
+
+**From v1.0.3.** You don't need to upgrade to v1.1.0 first. Follow the v1.1.0
+[Upgrade instructions](#upgrade-instructions), with v1.1.1 in place of v1.1.0.
+In short:
+
+1. **Update the application to the new signing API** of
+   [v1.1.0](#commit-signatures-cover-the-commit-view-820-821). Also read the
+   change above: `VerifyProposal` isn't called for a carried proposal.
+2. **Stop all v1.0.3 nodes in a consistent state.** Drain submission traffic,
+   verify that all nodes have reached the same last decision, and only then
+   shut them all down. No v1.0.3 node can run while any v1.1.1 node is running.
+3. **Back up the application layer.** This is recommended.
+4. **Upgrade all nodes** to v1.1.1.
+5. **Restart the network.**
+
+**From a version older than v1.0.3.** First upgrade every node to v1.0.3 (a
+rolling upgrade is fine for that step), then follow the steps for v1.0.3. Never
+run a node older than v1.0.3 together with v1.1.1 nodes.
 
 ## [v1.1.0] - 2026-12-15
 
@@ -226,5 +273,6 @@ protocol, which is not safe.
 4. **Upgrade all nodes** to v1.1.0.
 5. **Restart the network.**
 
-[Unreleased]: https://github.com/hyperledger/SmartBFT/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/hyperledger/SmartBFT/compare/v1.1.1...HEAD
+[v1.1.1]: https://github.com/hyperledger/SmartBFT/compare/v1.1.0...v1.1.1
 [v1.1.0]: https://github.com/hyperledger/SmartBFT/compare/v1.0.3...v1.1.0
