@@ -49,9 +49,22 @@ jobs:
           PATH="$(go env GOPATH)/bin:$PATH" golangci-lint run ./...
 
   build:
+    name: build (${{ matrix.group }})
     needs:
       - validate
     runs-on: ubuntu-latest
+    # One job per package group, so that each group has its own log and status. The test package prints almost all
+    # of the output. The last group is every package not in the others, so that a new package is not left out.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: integration
+            packages: ./test/
+          - group: internal
+            packages: ./internal/...
+          - group: other
+            packages: '$(go list ./... | grep -v -e /test$ -e /internal/)'
     steps:
       - uses: actions/checkout@v7
         name: Checkout Code
@@ -63,4 +76,4 @@ jobs:
 
       - name: Test
         run: |
-          go test -count 1 -race ./...
+          go test -count 1 -race ${{ matrix.packages }}
