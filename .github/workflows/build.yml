@@ -49,6 +49,7 @@ jobs:
           PATH="$(go env GOPATH)/bin:$PATH" golangci-lint run ./...
 
   build:
+    name: build (${{ matrix.group }})
     needs:
       - validate
     runs-on: ubuntu-latest
