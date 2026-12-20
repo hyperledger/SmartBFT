@@ -48,8 +48,8 @@ jobs:
           go -C tools install github.com/golangci/golangci-lint/v2/cmd/golangci-lint
           PATH="$(go env GOPATH)/bin:$PATH" golangci-lint run ./...
 
-  build:
-    name: build (${{ matrix.group }})
+  test:
+    name: test (${{ matrix.group }})
     needs:
       - validate
     runs-on: ubuntu-latest
@@ -77,3 +77,15 @@ jobs:
       - name: Test
         run: |
           go test -count 1 -race ${{ matrix.packages }}
+
+  # The branch protection rule requires a check named build. It passes only if every test group passed. It runs
+  # even when a group failed or was skipped, since a skipped required check would let the pull request merge.
+  build:
+    needs:
+      - test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the test groups
+        run: |
+          test "${{ needs.test.result }}" = success
