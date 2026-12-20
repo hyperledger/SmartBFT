@@ -1576,9 +1576,10 @@ func TestGradualStart(t *testing.T) {
 	if err := proto.Unmarshal(d1.Metadata, md); err != nil {
 		require.NoError(t, err)
 	}
-	// The view was changed. A follower that starts view 1 after the new leader sent its pre-prepare loses it, and then
-	// the nodes decide in a later view.
-	require.GreaterOrEqual(t, md.GetViewId(), uint64(1))
+	// The view was changed. A follower that receives the new leader's pre-prepare before it starts view 1 loses it, and
+	// then the nodes decide in view 2. Once a node keeps the messages of a view it is about to start, the decision is
+	// always in view 1, and this should check for view 1 only.
+	require.Contains(t, []uint64{1, 2}, md.GetViewId())
 	require.Equal(t, uint64(4), md.GetLatestSequence())
 
 	d2 = <-n2.Delivered
