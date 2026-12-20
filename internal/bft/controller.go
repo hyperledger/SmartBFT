@@ -113,6 +113,11 @@ type Controller struct {
 
 	currViewLock   sync.RWMutex
 	currViewNumber uint64
+	// runningViewNumber is the number of the view in currView, which can be lower than currViewNumber while the
+	// controller changes the view. View messages for a later view are kept in laterViewMsgs until that view starts.
+	// It is written with currView, under currViewLock.
+	runningViewNumber uint64
+	laterViewMsgs     laterViewMessages
 
 	// viewTransitionLock serializes aborting a view with starting or stopping
 	// one. A view changer can hold it from AbortViewAndHold until
@@ -412,6 +417,10 @@ func (c *Controller) ProcessMessages(sender uint64, m *protos.Message) {
 	case *protos.Message_PrePrepare, *protos.Message_Prepare, *protos.Message_Commit:
 		c.currViewLock.RLock()
 		view := c.currView
+		if viewNumber(m) > c.runningViewNumber {
+			// the running view still gets it, since it may tell it that it is behind, and the later view gets it once it starts
+			c.laterViewMsgs.add(sender, m)
+		}
 		c.currViewLock.RUnlock()
 		view.HandleMessage(sender, m)
 		if sender == c.leaderID() {
@@ -482,8 +491,19 @@ func (c *Controller) startView(proposalSequence uint64, carried *types.Proposal)
 
 	c.currViewLock.Lock()
 	c.currView = view
+	c.runningViewNumber = c.currViewNumber
 	c.currView.Start()
+	later := c.laterViewMsgs.take(c.currViewNumber)
 	c.currViewLock.Unlock()
+	if len(later) > 0 {
+		c.Logger.Debugf("Node %d passes %d messages it got for view %d before it started it to the view", c.ID, len(later), c.currViewNumber)
+		// not on the controller's goroutine, which the view may wait for when it handles them
+		go func() {
+			for _, lm := range later {
+				view.HandleMessage(lm.sender, lm.msg)
+			}
+		}()
+	}
 
 	role := Follower
 	leader, _ := c.iAmTheLeader()
@@ -516,6 +536,8 @@ func (c *Controller) startLeftView() {
 
 	c.currViewLock.Lock()
 	c.currView = newLeftView(leader)
+	c.runningViewNumber = c.currViewNumber
+	c.laterViewMsgs.take(c.currViewNumber) // the node takes no part in the view
 	c.currViewLock.Unlock()
 
 	c.LeaderMonitor.ChangeRole(Follower, c.currViewNumber, leader)
@@ -754,7 +776,9 @@ func (c *Controller) AbortView(view uint64, cancel <-chan struct{}) {
 // If carried isn't nil, the caller will ask for the view with it. If the
 // controller would refuse it, since the view already runs at that sequence
 // without it or with another one (see changeView), or already runs past that
-// sequence, the running view is not aborted, and it returns false.
+// sequence, the running view is not aborted, and it returns false. It also
+// returns false, and doesn't abort the view, if the view already runs at that
+// sequence with that carried proposal (see runsCarried).
 func (c *Controller) AbortViewAndHold(view uint64, carried *types.Proposal, cancel <-chan struct{}) bool {
 	c.Logger.Debugf("AbortViewAndHold, the current view num is %d", c.getCurrentViewNumber())
 
@@ -779,6 +803,17 @@ func (c *Controller) AbortViewAndHold(view uint64, carried *types.Proposal, canc
 		return false
 	}
 
+	if seq, ok := carriedSequence(carried); ok && c.runsCarried(view, seq, carried) {
+		c.Logger.Debugf("Not aborting view %d for a carried proposal at sequence %d, since the view already runs there with it", view, seq)
+		// as above; the sync that started the view informs the view changer of it
+		if iAm, _ := c.iAmTheLeader(); iAm {
+			c.Batcher.Reset()
+		}
+		c.viewTransitionLock.Unlock()
+
+		return false
+	}
+
 	if !c.abortView(view, cancel) {
 		c.viewTransitionLock.Unlock()
 
@@ -786,6 +821,14 @@ func (c *Controller) AbortViewAndHold(view uint64, carried *types.Proposal, canc
 	}
 
 	return true
+}
+
+// runsCarried returns whether the given view runs at the given sequence with the given carried proposal, as when a
+// sync started it there before the view changer acted on the new view message for it. Restarting it would lose the
+// votes it collected, which the others sent only once.
+func (c *Controller) runsCarried(view, seq uint64, carried *types.Proposal) bool {
+	return view == c.getCurrentViewNumber() && !c.currentViewStopped() && seq == c.startSeq &&
+		c.runningViewSequence().ProposalSeq == seq && sameCarried(carried, c.carriedAt(seq))
 }
 
 // LeaveView makes sure the given view, and any view before it, is never started again.

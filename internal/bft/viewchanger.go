@@ -32,7 +32,7 @@ type ViewController interface {
 	// AbortViewAndHold aborts the given view like AbortView and keeps other
 	// views from starting or writing until ReleaseViewWrite. If carried isn't
 	// nil, it doesn't abort the view, and returns false, when the controller
-	// would refuse to start the view with it.
+	// would refuse to start the view with it, or already runs the view with it.
 	AbortViewAndHold(view uint64, carried *types.Proposal, cancel <-chan struct{}) bool
 	// ReleaseViewWrite lets other views start and write again after a
 	// successful AbortViewAndHold.
@@ -1195,10 +1195,11 @@ func (v *ViewChanger) processNewViewMsg(msg *protos.NewView) {
 	// from writing until ReleaseViewWrite below. If the controller has already moved
 	// to a newer view, this new view message is stale. If the controller would refuse
 	// the carried proposal, since a sync started the view at that sequence without it,
-	// or moved it past that sequence, the view keeps running, and the view change ends
-	// when the view changer handles the view that sync informed it of.
+	// or moved it past that sequence, or a sync already started the view with it, the
+	// view keeps running, and the view change ends when the view changer handles the
+	// view that sync informed it of.
 	if !v.Controller.AbortViewAndHold(v.currView, carried, v.stopChan) {
-		v.Logger.Infof("Node %d doesn't change to view %d, since the controller is in a later view, or refuses the carried proposal", v.SelfID, v.currView)
+		v.Logger.Infof("Node %d doesn't change to view %d, since the controller is in a later view, refuses the carried proposal, or already runs the view with it", v.SelfID, v.currView)
 		return
 	}
 
