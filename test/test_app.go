@@ -546,6 +546,7 @@ func newNode(id uint64, network *Network, testName string, testDir string, rotat
 			config.LeaderRotation = app.Consensus.Config.LeaderRotation
 			config.LeaderHeartbeatTimeout = app.Consensus.Config.LeaderHeartbeatTimeout
 			config.LeaderHeartbeatCount = app.Consensus.Config.LeaderHeartbeatCount
+			config.ViewChangeTimeout = app.Consensus.Config.ViewChangeTimeout
 		}
 
 		c := &consensus.Consensus{
