@@ -4,6 +4,53 @@ All notable changes to SmartBFT are documented in this file.
 
 ## [Unreleased]
 
+## [v1.1.2] - 2026-12-20
+
+This release fixes a liveness bug of v1.1.0 and v1.1.1: a view that carries a
+proposal may never decide it when f nodes are down. It is compatible with
+v1.1.0 and v1.1.1, but, like them, **not compatible with v1.0.3**. See
+[Upgrading to v1.1.2](#upgrading-to-v112) before you upgrade.
+
+> **Upgrading from v1.0.3 is breaking.** v1.1.2 includes every breaking change
+> of [v1.1.0](#v110---2026-12-16), so the whole cluster must be stopped and
+> upgraded together, and the application must be updated to the new signing
+> API. `go get -u` now moves you from v1.0.3 straight to v1.1.2. To stay on
+> v1.0.3, pin it as described in the v1.1.0 notes.
+
+### Fixed
+
+- **A carried proposal is decided when a node starts the view late.** A node
+  that was still changing the view dropped the prepares and commits that the
+  others sent it for the new view, and they send them only once. If such a
+  node was needed for the quorum, as when f nodes are down, the carried
+  proposal wasn't decided in the view, and each later view could repeat this.
+  A node now keeps the pre-prepares, prepares and commits it gets for a later
+  view, at most three for each node, and passes them to that view when it
+  starts it. (#842)
+- A view that a sync already started with the carried proposal isn't
+  restarted when the view changer then acts on the new view message for it, so
+  it keeps the votes it collected. (#842)
+
+### Known issues
+
+The two known issues of v1.1.0 are still open (#831, #832), and there is one
+more of the same kind (#843): a view that is restarted with the same number,
+for example after a leader rotation or a sync, can lose the messages that
+arrive while it restarts. In each of them a node can wait at a sequence until a
+view change. They don't affect safety; see [v1.1.0](#v110---2026-12-16). Fixes
+are planned for a later release.
+
+### Upgrading to v1.1.2
+
+**From v1.1.0 or v1.1.1.** No configuration changes are needed, and v1.1.0,
+v1.1.1 and v1.1.2 nodes can run in the same cluster. Upgrade the nodes one at a
+time, as described in [Upgrading to v1.1.1](#upgrading-to-v111). From v1.1.0,
+also check the application for the v1.1.1 change: `VerifyProposal` isn't
+called for a carried proposal.
+
+**From v1.0.3 or older.** Follow the steps for v1.0.3 in
+[Upgrading to v1.1.1](#upgrading-to-v111), with v1.1.2 in place of v1.1.1.
+
 ## [v1.1.1] - 2026-12-17
 
 This release stops a view from asking the application to verify a proposal
@@ -287,6 +334,7 @@ protocol, which is not safe.
 4. **Upgrade all nodes** to v1.1.0.
 5. **Restart the network.**
 
-[Unreleased]: https://github.com/hyperledger/SmartBFT/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/hyperledger/SmartBFT/compare/v1.1.2...HEAD
+[v1.1.2]: https://github.com/hyperledger/SmartBFT/compare/v1.1.1...v1.1.2
 [v1.1.1]: https://github.com/hyperledger/SmartBFT/compare/v1.1.0...v1.1.1
 [v1.1.0]: https://github.com/hyperledger/SmartBFT/compare/v1.0.3...v1.1.0
