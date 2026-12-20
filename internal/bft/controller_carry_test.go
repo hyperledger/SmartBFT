@@ -167,6 +167,7 @@ func TestViewIsNotAbortedForARefusedCarriedProposal(t *testing.T) {
 	controller.ReleaseViewWrite()
 
 	controller.changeView(2, 5, 0, carried)
+	builder.views[len(builder.views)-1].Abort() // the view stopped, so the view changer restarts it with the proposal
 	require.True(t, controller.AbortViewAndHold(2, carried, nil))
 	controller.ReleaseViewWrite()
 
@@ -174,6 +175,23 @@ func TestViewIsNotAbortedForARefusedCarriedProposal(t *testing.T) {
 	controller.changeView(3, 6, 0, nil)
 	require.False(t, controller.AbortViewAndHold(3, carried, nil), "the view was aborted to go back to the carried sequence")
 	require.False(t, builder.views[len(builder.views)-1].Stopped())
+}
+
+// TestViewRunningWithTheCarriedProposalIsNotAborted makes sure that the view changer doesn't abort a view that a sync
+// already started with the carried proposal, before the view changer acted on the new view message for it. Restarting
+// the view would lose the votes it collected, which the others sent only once.
+func TestViewRunningWithTheCarriedProposalIsNotAborted(t *testing.T) {
+	controller, builder := newCarryingController(t) // node 2, the leader of view 1
+	batcher := &openingBatcher{}
+	controller.Batcher = batcher
+	carried := newCarriedProposal(5, 1)
+
+	controller.changeView(1, 5, 0, carried) // a sync started the view with the carried proposal
+	copied := *carried
+	require.False(t, controller.AbortViewAndHold(1, &copied, nil), "the view was aborted to start it again with the same carried proposal")
+	require.False(t, builder.views[0].Stopped(), "the view stopped")
+	require.False(t, batcher.Closed(), "the leader of the running view can't propose")
+	require.Len(t, builder.views, 1)
 }
 
 // TestDecidedCarriedProposal makes sure that the controller carries a proposal that it already decided, so that the view
