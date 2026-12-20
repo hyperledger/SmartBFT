@@ -42,6 +42,9 @@ func TestRestartDecidedCarriedProposalKeepsVote(t *testing.T) {
 		n := newNode(uint64(i), network, t.Name(), testDir, false, 0)
 		n.Consensus.Config.SyncOnStart = false
 		n.Consensus.Config.LeaderHeartbeatTimeout = 5 * time.Second
+		// A node that starts view 1 after the others may lose their prepares for the carried proposal, and then
+		// complains alone. It catches up with a sync once its view change times out, well before the test does.
+		n.Consensus.Config.ViewChangeTimeout = 10 * time.Second
 		nodes = append(nodes, n)
 
 		id := n.ID
@@ -131,6 +134,9 @@ func TestRestartAfterDecidingTheCarriedProposal(t *testing.T) {
 				n := newNode(uint64(i), network, t.Name(), testDir, false, 0)
 				n.Consensus.Config.SyncOnStart = false
 				n.Consensus.Config.LeaderHeartbeatTimeout = 5 * time.Second
+				// A node that starts view 1 after the others may lose their prepares for the carried proposal, and then
+				// complains alone. It catches up with a sync once its view change times out, well before the test does.
+				n.Consensus.Config.ViewChangeTimeout = 10 * time.Second
 				nodes = append(nodes, n)
 
 				restarts := i-1 == test.restarts

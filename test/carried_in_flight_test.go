@@ -37,6 +37,9 @@ func TestCarriedProposalIsTheOneDecidedInTheEarlierView(t *testing.T) {
 		n := newNode(uint64(i), network, t.Name(), testDir, false, 0)
 		n.Consensus.Config.SyncOnStart = false
 		n.Consensus.Config.LeaderHeartbeatTimeout = 5 * time.Second // the view changes soon after the request times out
+		// A node that starts view 1 after the others may lose their prepares for the carried proposal, and then
+		// complains alone. It catches up with a sync once its view change times out, well before the test does.
+		n.Consensus.Config.ViewChangeTimeout = 10 * time.Second
 		nodes = append(nodes, n)
 
 		id := n.ID
@@ -71,6 +74,41 @@ func TestCarriedProposalIsTheOneDecidedInTheEarlierView(t *testing.T) {
 
 	// all of them, also node 3, decide the next request in view 1
 	nodes[1].Submit(Request{ID: "2", ClientID: "alice"})
+	sameDecision(t, nodes)
+}
+
+// TestCatchUpAfterLosingThePreparesOfTheCarriedProposal makes sure that a node that loses the prepares of the others
+// for a carried proposal still decides it. No node decides in view 0, so all of them carry the proposal into view 1, and
+// node 1 doesn't get any prepare there. It can't prepare, so it complains alone, and the others don't join its view
+// change. It catches up with a sync once its view change times out.
+func TestCatchUpAfterLosingThePreparesOfTheCarriedProposal(t *testing.T) {
+	t.Parallel()
+	network := NewNetwork()
+	defer network.Shutdown()
+
+	testDir := t.TempDir()
+
+	numberOfNodes := 4
+	nodes := make([]*App, 0, numberOfNodes)
+	for i := 1; i <= numberOfNodes; i++ {
+		n := newNode(uint64(i), network, t.Name(), testDir, false, 0)
+		n.Consensus.Config.SyncOnStart = false
+		n.Consensus.Config.LeaderHeartbeatTimeout = 5 * time.Second
+		n.Consensus.Config.ViewChangeTimeout = 10 * time.Second
+		nodes = append(nodes, n)
+
+		id := n.ID
+		n.LoseMessages(func(msg *smartbftprotos.Message) bool {
+			if msg.GetCommit() != nil && msg.GetCommit().GetView() == 0 {
+				return true // nothing is decided in view 0
+			}
+			prepare := msg.GetPrepare()
+			return id == 1 && prepare != nil && prepare.GetView() == 1 // node 1 doesn't prepare in view 1
+		})
+	}
+	startNodes(nodes, network)
+
+	nodes[0].Submit(Request{ID: "1", ClientID: "alice"})
 	sameDecision(t, nodes)
 }
 
