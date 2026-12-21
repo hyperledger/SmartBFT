@@ -55,6 +55,8 @@ jobs:
     runs-on: ubuntu-latest
     # One job per package group, so that each group has its own log and status. The test package prints almost all
     # of the output. The last group is every package not in the others, so that a new package is not left out.
+    # The branch protection rule on main requires validate and each group by its check name, so renaming, adding or
+    # removing a group also needs a change to the rule.
     strategy:
       fail-fast: false
       matrix:
@@ -77,15 +79,3 @@ jobs:
       - name: Test
         run: |
           go test -count 1 -race ${{ matrix.packages }}
-
-  # The branch protection rule requires a check named build. It passes only if every test group passed. It runs
-  # even when a group failed or was skipped, since a skipped required check would let the pull request merge.
-  build:
-    needs:
-      - test
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check the test groups
-        run: |
-          test "${{ needs.test.result }}" = success
