@@ -460,8 +460,8 @@ func TestBadPrePrepare(t *testing.T) {
 // the node pre-prepared at the view's number and sequence, and may have voted for, doesn't vote for another proposal of
 // the leader there, nor for another proposal carried into the view there, and complains. This holds also for a proposal
 // in flight that was carried, which keeps the metadata of an earlier view, and for a carried proposal of an earlier
-// verification sequence than the node's. A proposal in flight from an earlier view, or of an earlier configuration than
-// both the proposal and the node, doesn't stop the view.
+// verification sequence than the node's, whatever the verification sequence of the proposal in flight: the
+// application may have moved on while it was in flight. A proposal in flight from an earlier view doesn't stop the view.
 func TestViewRefusesAnotherProposalAtTheSequenceInFlight(t *testing.T) {
 	inFlightProposal := func(metadata *protos.ViewMetadata, verificationSequence int64) types.Proposal {
 		return types.Proposal{Payload: []byte{9}, Metadata: bft.MarshalOrPanic(metadata), VerificationSequence: verificationSequence}
@@ -509,8 +509,9 @@ func TestViewRefusesAnotherProposalAtTheSequenceInFlight(t *testing.T) {
 			verificationSequence: 1,
 		},
 		{
-			description:          "a proposal of an earlier configuration",
+			description:          "a proposal of the view of an earlier verification sequence",
 			inFlight:             stored(inFlightProposal(&protos.ViewMetadata{ViewId: 1}, 0)),
+			refused:              true,
 			verificationSequence: 1,
 		},
 		{
@@ -534,16 +535,10 @@ func TestViewRefusesAnotherProposalAtTheSequenceInFlight(t *testing.T) {
 			verificationSequence: 2,
 		},
 		{
-			description:          "a proposal of the view, and another one carried into it of an earlier verification sequence",
-			inFlight:             stored(inFlightProposal(&protos.ViewMetadata{ViewId: 1}, 2)),
-			carried:              true,
-			refused:              true,
-			verificationSequence: 2,
-		},
-		{
-			description:          "a proposal of an earlier configuration, and another one carried into the view of a later one",
+			description:          "a proposal of the view, and another one carried into it of a later verification sequence",
 			inFlight:             stored(inFlightProposal(&protos.ViewMetadata{ViewId: 1}, 0)),
 			carried:              true,
+			refused:              true,
 			verificationSequence: 2,
 		},
 	} {
