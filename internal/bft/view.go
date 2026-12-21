@@ -688,7 +688,7 @@ func (v *View) verifyProposal(proposal types.Proposal, prevCommits []*protos.Sig
 		return nil, errors.New("verification sequence mismatch")
 	}
 
-	if err := v.checkInFlight(proposal); err != nil {
+	if err := v.checkInFlight(proposal, expectedSeq); err != nil {
 		return nil, err
 	}
 
@@ -712,7 +712,8 @@ func (v *View) verifyProposal(proposal types.Proposal, prevCommits []*protos.Sig
 
 // verifyCarriedProposal verifies a carried proposal, whose sequence is already checked, and returns its requests. The
 // proposal keeps the metadata of the view it was proposed in, which can't be a later one, and has no previous commit
-// signatures, so the checks of verifyProposal that depend on them don't apply.
+// signatures, so the checks of verifyProposal that depend on them don't apply. Its verification sequence can't be a
+// later one than the node's either: the node may not have installed that configuration yet.
 //
 // The application doesn't verify a carried proposal again. A new view carries it only if more than f nodes reported it
 // in flight in their view data, and a sync takes it only from more than f nodes whose view started with it. So an
@@ -727,7 +728,12 @@ func (v *View) verifyCarriedProposal(proposal types.Proposal, md *protos.ViewMet
 		return nil, fmt.Errorf("proposed in view %d, which is after view %d", md.GetViewId(), v.Number)
 	}
 
-	if err := v.checkInFlight(proposal); err != nil {
+	verificationSeq := v.Verifier.VerificationSequence()
+	if uint64(proposal.VerificationSequence) > verificationSeq {
+		return nil, fmt.Errorf("verification sequence %d, which is after %d", proposal.VerificationSequence, verificationSeq)
+	}
+
+	if err := v.checkInFlight(proposal, verificationSeq); err != nil {
 		return nil, err
 	}
 
@@ -736,12 +742,12 @@ func (v *View) verifyCarriedProposal(proposal types.Proposal, md *protos.ViewMet
 
 // checkInFlight returns an error if the node has another proposal in flight that it pre-prepared at the view's number
 // and sequence. The node may have voted for it, so it doesn't vote for another one there, unless the proposal in flight
-// is of an earlier configuration, which a reconfiguration ended: its verification sequence is neither the node's nor
-// the proposal's. A carried proposal's can be earlier than the node's.
-func (v *View) checkInFlight(proposal types.Proposal) error {
+// is of an earlier configuration, which a reconfiguration ended: its verification sequence is neither the node's,
+// verificationSeq, nor the proposal's. A carried proposal's can be earlier than the node's.
+func (v *View) checkInFlight(proposal types.Proposal, verificationSeq uint64) error {
 	inFlight := v.InFlight.inFlightAt(v.Number, v.ProposalSequence)
 	if inFlight == nil ||
-		(uint64(inFlight.VerificationSequence) != v.Verifier.VerificationSequence() && inFlight.VerificationSequence != proposal.VerificationSequence) ||
+		(uint64(inFlight.VerificationSequence) != verificationSeq && inFlight.VerificationSequence != proposal.VerificationSequence) ||
 		inFlight.Digest() == proposal.Digest() {
 		return nil
 	}

@@ -2557,41 +2557,54 @@ func TestViewIgnoresACarriedProposalOfAnotherSequence(t *testing.T) {
 	}
 }
 
-// TestViewComplainsAboutACarriedProposalOfALaterView makes sure that a view still checks the view of a carried
-// proposal, and complains and syncs instead of preparing it if it was proposed in a later view. It doesn't ask the
-// application for the requests of a proposal it refuses.
-func TestViewComplainsAboutACarriedProposalOfALaterView(t *testing.T) {
+// TestViewComplainsAboutABadCarriedProposal makes sure that a view still checks the view and the verification sequence
+// of a carried proposal, and complains and syncs instead of preparing it if it was proposed in a later view, or with a
+// later verification sequence than the node's: the node may not have installed that configuration yet. It doesn't ask
+// the application for the requests of a proposal it refuses.
+func TestViewComplainsAboutABadCarriedProposal(t *testing.T) {
 	laterView := carriedProposal
 	laterView.Metadata = bft.MarshalOrPanic(&protos.ViewMetadata{
 		ViewId: 3, LatestSequence: 5, DecisionsInView: 2, PrevCommitSignatureDigest: []byte{7},
 	})
+	laterVerificationSequence := carriedProposal
+	laterVerificationSequence.VerificationSequence = 2
 
-	complained := make(chan uint64, 1)
-	fd := &mocks.FailureDetector{}
-	fd.On("Complain", mock.Anything, false).Run(func(args mock.Arguments) {
-		complained <- args.Get(0).(uint64)
-	})
-	synced := make(chan struct{}, 1)
-	synchronizer := &mocks.Synchronizer{}
-	synchronizer.On("Sync").Run(func(mock.Arguments) { synced <- struct{}{} })
-	verifier := &mocks.VerifierMock{}
-	verifier.On("VerificationSequence").Return(uint64(1))
-	view := newCarryingView(4, laterView, &mocks.CommMock{}, verifier)
-	view.FailureDetector = fd
-	view.Sync = synchronizer
-	view.Start()
+	for _, test := range []struct {
+		description string
+		carried     types.Proposal
+	}{
+		{description: "proposed in a later view", carried: laterView},
+		{description: "of a later verification sequence", carried: laterVerificationSequence},
+	} {
+		t.Run(test.description, func(t *testing.T) {
+			complained := make(chan uint64, 1)
+			fd := &mocks.FailureDetector{}
+			fd.On("Complain", mock.Anything, false).Run(func(args mock.Arguments) {
+				complained <- args.Get(0).(uint64)
+			})
+			synced := make(chan struct{}, 1)
+			synchronizer := &mocks.Synchronizer{}
+			synchronizer.On("Sync").Run(func(mock.Arguments) { synced <- struct{}{} })
+			verifier := &mocks.VerifierMock{}
+			verifier.On("VerificationSequence").Return(uint64(1))
+			view := newCarryingView(4, test.carried, &mocks.CommMock{}, verifier)
+			view.FailureDetector = fd
+			view.Sync = synchronizer
+			view.Start()
 
-	select {
-	case viewNumber := <-complained:
-		require.Equal(t, uint64(2), viewNumber)
-	case <-time.After(time.Minute):
-		require.Fail(t, "the view did not complain")
+			select {
+			case viewNumber := <-complained:
+				require.Equal(t, uint64(2), viewNumber)
+			case <-time.After(time.Minute):
+				require.Fail(t, "the view did not complain")
+			}
+			select {
+			case <-synced:
+			case <-time.After(time.Minute):
+				require.Fail(t, "the view did not sync")
+			}
+			view.Abort()
+			require.Empty(t, view.State.(*bft.StateRecorder).SavedMessages)
+		})
 	}
-	select {
-	case <-synced:
-	case <-time.After(time.Minute):
-		require.Fail(t, "the view did not sync")
-	}
-	view.Abort()
-	require.Empty(t, view.State.(*bft.StateRecorder).SavedMessages)
 }
