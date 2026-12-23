@@ -6,6 +6,7 @@
 package test
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+	"google.golang.org/protobuf/proto"
 )
 
 // TestCarriedProposalIsDecidedWithASlowFollower makes sure that a view that carries a proposal decides it, even if a
@@ -89,5 +91,94 @@ func TestCarriedProposalIsDecidedWithASlowFollower(t *testing.T) {
 		n.lock.Unlock()
 		require.NotNil(t, commitView, "node %d delivered a decision without a commit view", n.ID)
 		require.Equal(t, uint64(1), *commitView, "node %d decided the carried proposal in another view than the one that carried it", n.ID)
+	}
+}
+
+// TestFollowerBehindKeepsTheMessagesOfTheSequenceItSyncsTo makes sure that a follower that is behind keeps the messages
+// for a later sequence than the one its view runs at, and votes there once a sync brings its view to that sequence.
+// While the others decide three sequences, node 4 gets nothing, or nothing for the third one. Then node 3 goes down, so
+// every quorum needs node 4. Node 4 gets the pre-prepare and the prepares for sequence 4 while its view is still at an
+// earlier sequence, and the leader's heartbeats make it sync, which is held until then. The others send those messages
+// only once. If its view is at sequence 1, it drops them, and if it is at sequence 3, it keeps them for the next
+// sequence, but loses them when the sync starts the view again.
+func TestFollowerBehindKeepsTheMessagesOfTheSequenceItSyncsTo(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		description string
+		lost        func(*smartbftprotos.Message) bool // the messages node 4 doesn't get while the others decide
+	}{
+		{
+			description: "three sequences behind",
+			lost:        func(*smartbftprotos.Message) bool { return true },
+		},
+		{
+			description: "one sequence behind",
+			lost: func(msg *smartbftprotos.Message) bool {
+				return msg.GetPrePrepare().GetSeq() == 3 || msg.GetPrepare().GetSeq() == 3 || msg.GetCommit().GetSeq() == 3
+			},
+		},
+	} {
+		t.Run(test.description, func(t *testing.T) {
+			t.Parallel()
+			network := NewNetwork()
+			defer network.Shutdown()
+
+			testDir := t.TempDir()
+
+			numberOfNodes := 4
+			nodes := make([]*App, 0, numberOfNodes)
+			for i := 1; i <= numberOfNodes; i++ {
+				n := newNode(uint64(i), network, t.Name(), testDir, false, 0)
+				n.Consensus.Config.SyncOnStart = false
+				n.Consensus.Config.LeaderHeartbeatCount = 60 // a heartbeat every second, which makes node 4 sync soon
+				n.Consensus.Config.NumOfTicksBehindBeforeSyncing = 2
+				// The leader stops its heartbeats once the request for sequence 4 times out, so that the view
+				// changes. This happens only well after node 4 synced.
+				n.Consensus.Config.RequestForwardTimeout = 10 * time.Second
+				n.Consensus.Config.RequestComplainTimeout = 20 * time.Second
+				nodes = append(nodes, n)
+			}
+
+			var decided atomic.Bool // the first three sequences
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			var gotPrePrepare atomic.Bool
+			var prepares atomic.Int32 // for sequence 4, from nodes 1 and 2, as node 3 is down
+			nodes[3].DelaySync(release)
+			nodes[3].LoseMessages(func(msg *smartbftprotos.Message) bool {
+				if !decided.Load() {
+					return test.lost(msg)
+				}
+				switch {
+				case msg.GetPrePrepare().GetSeq() == 4:
+					gotPrePrepare.Store(true)
+				case msg.GetPrepare().GetSeq() == 4:
+					prepares.Add(1)
+				case gotPrePrepare.Load() && prepares.Load() >= 2:
+					// the messages for sequence 4 were handled before this one, so node 4 may now finish its sync
+					releaseOnce.Do(func() { close(release) })
+				}
+				return false
+			})
+			startNodes(nodes, network)
+
+			for i := 1; i <= 3; i++ {
+				nodes[0].Submit(Request{ID: strconv.Itoa(i), ClientID: "alice"})
+				for _, n := range nodes[:3] {
+					delivered(t, n)
+				}
+			}
+
+			nodes[2].Disconnect()
+			decided.Store(true)
+			nodes[0].Submit(Request{ID: "4", ClientID: "alice"})
+
+			for _, n := range nodes[:2] {
+				md := &smartbftprotos.ViewMetadata{}
+				require.NoError(t, proto.Unmarshal(delivered(t, n).Metadata, md))
+				require.Equal(t, uint64(4), md.GetLatestSequence())
+				require.Equal(t, uint64(0), md.GetViewId(), "node %d decided sequence 4 only after a view change", n.ID)
+			}
+		})
 	}
 }
