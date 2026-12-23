@@ -1577,12 +1577,14 @@ func TestGradualStart(t *testing.T) {
 		require.NoError(t, err)
 	}
 	// The view was changed. A follower that gets the new leader's pre-prepare before it starts view 1 keeps it for
-	// that view, so the decision is in view 1.
+	// that view, so the proposal is made and decided in view 1.
 	require.Equal(t, uint64(1), md.GetViewId())
 	require.Equal(t, uint64(4), md.GetLatestSequence())
+	require.Equal(t, uint64(1), commitView(t, n1))
 
 	d2 = <-n2.Delivered
 	require.Equal(t, d1, d2)
+	require.Equal(t, uint64(1), commitView(t, n2))
 }
 
 func TestReconfigAndViewChange(t *testing.T) {
