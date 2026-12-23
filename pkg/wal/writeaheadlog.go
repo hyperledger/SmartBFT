@@ -544,6 +544,10 @@ FileLoop:
 			return nil, err
 		}
 		if (i != 0) && (r.CRC() != w.crc) {
+			if closeErr := r.Close(); closeErr != nil {
+				return nil, errors.Join(ErrCRC, closeErr)
+			}
+
 			return nil, ErrCRC
 		}
 
@@ -833,21 +837,24 @@ func InitializeAndReadAll(
 		initialState, err = writeAheadLog.ReadAll()
 		if err != nil {
 			if !errors.Is(err, io.ErrUnexpectedEOF) {
-				return nil, nil, fmt.Errorf("Cannot read initial state from Write-Ahead-Log: %w", err)
+				return nil, nil, closeOnFailure(writeAheadLog, fmt.Errorf("Cannot read initial state from Write-Ahead-Log: %w", err))
 			}
 
 			logger.Infof("Received io.ErrUnexpectedEOF, trying to repair Write-Ahead-Log at dir: %s", walDir)
 
 			err = Repair(logger, walDir)
 			if err != nil {
-				return nil, nil, fmt.Errorf("Cannot repair Write-Ahead-Log: %w", err)
+				return nil, nil, closeOnFailure(writeAheadLog, fmt.Errorf("Cannot repair Write-Ahead-Log: %w", err))
 			}
 
 			logger.Infof("Reading Write-Ahead-Log initial state after repair")
 
 			initialState, err = writeAheadLog.ReadAll()
 			if err != nil {
-				return nil, nil, fmt.Errorf("Cannot initial state from Write-Ahead-Log, after repair: %w", err)
+				return nil, nil, closeOnFailure(
+					writeAheadLog,
+					fmt.Errorf("Cannot initial state from Write-Ahead-Log, after repair: %w", err),
+				)
 			}
 		}
 	}
@@ -855,4 +862,14 @@ func InitializeAndReadAll(
 	logger.Infof("Write-Ahead-Log initialized successfully, initial state contains %d entries", len(initialState))
 
 	return writeAheadLog, initialState, err
+}
+
+// closeOnFailure closes a WAL that InitializeAndReadAll opened but fails to return, so that its descriptors aren't
+// left open, and returns err together with any error from closing it.
+func closeOnFailure(writeAheadLog *WriteAheadLogFile, err error) error {
+	if closeErr := writeAheadLog.Close(); closeErr != nil {
+		return errors.Join(err, closeErr)
+	}
+
+	return err
 }

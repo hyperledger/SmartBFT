@@ -12,12 +12,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hyperledger/SmartBFT/pkg/api"
 	"github.com/hyperledger/SmartBFT/smartbftprotos"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -1153,6 +1155,97 @@ func TestRepairCorruptAnchorOfNonEmptyLastFile(t *testing.T) {
 	fi, err := os.Stat(lastFile)
 	require.NoError(t, err)
 	require.Equal(t, sizeBefore.Size(), fi.Size(), "the file must be left untouched")
+}
+
+// TestReadAllClosesTheReaderOnACRCAnchorMismatch makes sure that ReadAll closes the reader of a file whose CRC-Anchor
+// doesn't match the CRC the previous file ends with, when it fails there.
+func TestReadAllClosesTheReaderOnACRCAnchorMismatch(t *testing.T) {
+	basicLog, err := zap.NewDevelopment()
+	require.NoError(t, err)
+	dir := t.TempDir()
+	names := make8LogFilesWithAMismatchingSecondAnchor(t, basicLog.Sugar(), dir)
+
+	// Record the readers opened and closed by ReadAll only, not by Open.
+	var recording bool
+	var opened, closed []string
+	countingLogger := basicLog.WithOptions(zap.Hooks(func(entry zapcore.Entry) error {
+		if !recording {
+			return nil
+		}
+		_, file, found := strings.Cut(entry.Message, "file: ")
+		switch {
+		case !found:
+		case strings.HasPrefix(entry.Message, "Initialized reader"):
+			opened = append(opened, filepath.Base(file))
+		case strings.HasPrefix(entry.Message, "Closed reader"):
+			closed = append(closed, filepath.Base(file))
+		}
+		return nil
+	})).Sugar()
+
+	wal, err := Open(countingLogger, dir, nil)
+	require.NoError(t, err)
+
+	fdsBefore := countOpenFDs(t)
+	recording = true
+	_, err = wal.ReadAll()
+	recording = false
+	require.ErrorIs(t, err, ErrCRC)
+	require.Equal(t, fdsBefore, countOpenFDs(t), "ReadAll left a descriptor open")
+	require.Equal(t, names[:2], opened, "ReadAll must fail on the second file")
+	require.Equal(t, opened, closed, "a reader was left open")
+
+	require.NoError(t, wal.Close())
+}
+
+// TestInitializeAndReadAllClosesTheWALOnAFailedRead makes sure that InitializeAndReadAll closes the WAL it opened when
+// reading it fails, so that the directory descriptor isn't left open.
+func TestInitializeAndReadAllClosesTheWALOnAFailedRead(t *testing.T) {
+	basicLog, err := zap.NewDevelopment()
+	require.NoError(t, err)
+	logger := basicLog.Sugar()
+	dir := t.TempDir()
+	make8LogFilesWithAMismatchingSecondAnchor(t, logger, dir)
+
+	fdsBefore := countOpenFDs(t)
+	wal, _, err := InitializeAndReadAll(logger, dir, nil)
+	require.ErrorIs(t, err, ErrCRC)
+	require.Nil(t, wal)
+	require.Equal(t, fdsBefore, countOpenFDs(t), "InitializeAndReadAll left a descriptor open")
+}
+
+// make8LogFilesWithAMismatchingSecondAnchor creates 8 log files and changes the CRC of the second file's CRC-Anchor,
+// so that it no longer matches the CRC the first file ends with. It returns the names of the files.
+func make8LogFilesWithAMismatchingSecondAnchor(t *testing.T, logger api.Logger, dir string) []string {
+	make8LogFiles(t, logger, dir)
+
+	names, err := dirReadWalNames(dir)
+	require.NoError(t, err)
+	require.Len(t, names, 8)
+
+	// A record header holds the length in its lower 4 bytes and the CRC in its upper 4.
+	const anchorCRCOffset = 4
+	f, err := os.OpenFile(filepath.Join(dir, names[1]), os.O_RDWR, walFilePermPrivateRW)
+	require.NoError(t, err)
+	b := make([]byte, 1)
+	_, err = f.ReadAt(b, anchorCRCOffset)
+	require.NoError(t, err)
+	b[0] ^= 0xFF
+	_, err = f.WriteAt(b, anchorCRCOffset)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	return names
+}
+
+// countOpenFDs returns the number of descriptors the process has open, skipping the test where that isn't available.
+func countOpenFDs(t *testing.T) int {
+	entries, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		t.Skipf("cannot list open descriptors: %s", err)
+	}
+
+	return len(entries)
 }
 
 func assertTestRepair(t *testing.T, logger api.Logger, dirPath string, numRec int) {
