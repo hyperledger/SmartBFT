@@ -12,12 +12,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hyperledger/SmartBFT/pkg/api"
 	"github.com/hyperledger/SmartBFT/smartbftprotos"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -1153,6 +1155,52 @@ func TestRepairCorruptAnchorOfNonEmptyLastFile(t *testing.T) {
 	fi, err := os.Stat(lastFile)
 	require.NoError(t, err)
 	require.Equal(t, sizeBefore.Size(), fi.Size(), "the file must be left untouched")
+}
+
+// TestReadAllClosesTheReaderOnACRCAnchorMismatch makes sure that ReadAll closes the reader of a file whose CRC-Anchor
+// doesn't match the CRC the previous file ends with, when it fails there.
+func TestReadAllClosesTheReaderOnACRCAnchorMismatch(t *testing.T) {
+	basicLog, err := zap.NewDevelopment()
+	require.NoError(t, err)
+	dir := t.TempDir()
+	make8LogFiles(t, basicLog.Sugar(), dir)
+
+	names, err := dirReadWalNames(dir)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(names), 2)
+
+	// A record header holds the length in its lower 4 bytes and the CRC in its upper 4. Change the CRC of the second
+	// file's CRC-Anchor, so that it no longer matches the CRC the first file ends with.
+	const anchorCRCOffset = 4
+	f, err := os.OpenFile(filepath.Join(dir, names[1]), os.O_RDWR, walFilePermPrivateRW)
+	require.NoError(t, err)
+	b := make([]byte, 1)
+	_, err = f.ReadAt(b, anchorCRCOffset)
+	require.NoError(t, err)
+	b[0] ^= 0xFF
+	_, err = f.WriteAt(b, anchorCRCOffset)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	var opened, closed int
+	countingLogger := basicLog.WithOptions(zap.Hooks(func(entry zapcore.Entry) error {
+		switch {
+		case strings.HasPrefix(entry.Message, "Initialized reader"):
+			opened++
+		case strings.HasPrefix(entry.Message, "Closed reader"):
+			closed++
+		}
+		return nil
+	})).Sugar()
+
+	wal, err := Open(countingLogger, dir, nil)
+	require.NoError(t, err)
+	_, err = wal.ReadAll()
+	require.ErrorIs(t, err, ErrCRC)
+	require.NoError(t, wal.Close())
+
+	require.NotZero(t, opened)
+	require.Equal(t, opened, closed, "a reader was left open")
 }
 
 func assertTestRepair(t *testing.T, logger api.Logger, dirPath string, numRec int) {

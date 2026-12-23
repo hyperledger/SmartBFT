@@ -544,6 +544,8 @@ FileLoop:
 			return nil, err
 		}
 		if (i != 0) && (r.CRC() != w.crc) {
+			_ = r.Close()
+
 			return nil, ErrCRC
 		}
 
