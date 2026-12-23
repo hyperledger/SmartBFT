@@ -115,8 +115,8 @@ type Controller struct {
 	currViewLock   sync.RWMutex
 	currViewNumber uint64
 	// runningViewNumber is the number of the view in currView, which can be lower than currViewNumber while the
-	// controller changes the view. View messages for a later view or sequence are kept in laterViewMsgs until a view
-	// starts there.
+	// controller changes the view. View messages for a later view or sequence are kept in laterViewMsgs (see
+	// laterViewMessages), also after a view gets them, until a later view, or a view at a later sequence, starts.
 	// It is written with currView, under currViewLock.
 	runningViewNumber uint64
 	laterViewMsgs     laterViewMessages

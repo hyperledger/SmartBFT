@@ -8,7 +8,9 @@ package bft
 import (
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/hyperledger/SmartBFT/pkg/types"
 	protos "github.com/hyperledger/SmartBFT/smartbftprotos"
 	"github.com/stretchr/testify/require"
 )
@@ -52,8 +54,8 @@ func TestLaterViewMessages(t *testing.T) {
 		l.add(2, prepare6)
 
 		require.Len(t, l.take(1, 5), 2)
-		require.Len(t, l.take(1, 5), 2, "the messages are no longer kept")
-		require.Equal(t, []laterViewMessage{{sender: 2, msg: prepare6}}, l.take(1, 6), "a view started at the next sequence doesn't get the message for it")
+		require.Len(t, l.take(1, 5), 2, "the messages should stay kept")
+		require.Equal(t, []laterViewMessage{{sender: 2, msg: prepare6}}, l.take(1, 6), "a view started at sequence 6 should get only the message for sequence 6")
 	})
 
 	t.Run("a sender's messages for a later view replace those for an earlier one", func(t *testing.T) {
@@ -84,7 +86,7 @@ func TestLaterViewMessages(t *testing.T) {
 		l.add(2, prepare5) // the view starts after it
 
 		require.Equal(t, []laterViewMessage{{sender: 1, msg: prepare7}}, l.take(1, 7))
-		require.Equal(t, []laterViewMessage{{sender: 1, msg: prepare7}}, l.take(1, 0), "the message for sequence 5 is still kept")
+		require.Equal(t, []laterViewMessage{{sender: 1, msg: prepare7}}, l.take(1, 0), "the message for sequence 5 should be dropped")
 	})
 
 	t.Run("a message for an earlier sequence doesn't replace one for a later sequence", func(t *testing.T) {
@@ -122,3 +124,43 @@ func TestControllerKeepsTheMessagesARestartWouldLose(t *testing.T) {
 		require.Equal(t, test.kept, c.keepsForALaterStart(laterPrepare(test.view, test.seq)), "view %d, sequence %d", test.view, test.seq)
 	}
 }
+
+// TestControllerDoesNotHandTheKeptMessagesAgainToAViewStartedWhereItStopped makes sure that a view started again at the
+// view and sequence it stopped at doesn't get the kept messages, which the stopped view got, and that a view started
+// at a later sequence gets those kept for that sequence on.
+func TestControllerDoesNotHandTheKeptMessagesAgainToAViewStartedWhereItStopped(t *testing.T) {
+	controller, recording := newCarryingController(t)
+	builder := &handingProposerBuilder{recordingProposerBuilder: recording, handed: make(chan *protos.Message, 10)}
+	controller.ProposerBuilder = builder
+	controller.changeView(1, 5, 0, nil)
+	prepare6 := laterPrepare(1, 6)
+	controller.laterViewMsgs.add(2, laterPrepare(1, 5))
+	controller.laterViewMsgs.add(3, prepare6)
+
+	recording.views[0].Abort() // the view stops, and a sync that found nothing newer restarts it
+	controller.changeView(1, 5, 0, nil)
+	require.Never(t, func() bool { return len(builder.handed) > 0 }, 200*time.Millisecond, 5*time.Millisecond, "the view started again where it stopped got the kept messages")
+
+	recording.views[1].Abort() // a sync brings the decision at sequence 5
+	controller.changeView(1, 6, 1, nil)
+	require.Equal(t, prepare6, nextVote(t, builder.handed))
+	require.Never(t, func() bool { return len(builder.handed) > 0 }, 200*time.Millisecond, 5*time.Millisecond, "the view started at sequence 6 got the message for sequence 5")
+}
+
+// handingProposerBuilder builds views as recordingProposerBuilder does, which send the messages they get to handed.
+type handingProposerBuilder struct {
+	*recordingProposerBuilder
+	handed chan *protos.Message
+}
+
+func (b *handingProposerBuilder) NewProposer(leader, seq, viewNum, decisions uint64, quorum int, carried *types.Proposal) (Proposer, Phase, *types.Proposal) {
+	view, phase, startsWith := b.recordingProposerBuilder.NewProposer(leader, seq, viewNum, decisions, quorum, carried)
+	return &handingView{Proposer: view, handed: b.handed}, phase, startsWith
+}
+
+type handingView struct {
+	Proposer
+	handed chan *protos.Message
+}
+
+func (v *handingView) HandleMessage(_ uint64, m *protos.Message) { v.handed <- m }
