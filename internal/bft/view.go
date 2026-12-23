@@ -688,7 +688,7 @@ func (v *View) verifyProposal(proposal types.Proposal, prevCommits []*protos.Sig
 		return nil, errors.New("verification sequence mismatch")
 	}
 
-	if err := v.checkInFlight(proposal, expectedSeq); err != nil {
+	if err := v.checkInFlight(proposal); err != nil {
 		return nil, err
 	}
 
@@ -712,26 +712,28 @@ func (v *View) verifyProposal(proposal types.Proposal, prevCommits []*protos.Sig
 
 // verifyCarriedProposal verifies a carried proposal, whose sequence is already checked, and returns its requests. The
 // proposal keeps the metadata of the view it was proposed in, which can't be a later one, and has no previous commit
-// signatures, so the checks of verifyProposal that depend on them don't apply.
+// signatures, so the checks of verifyProposal that depend on them don't apply. Its verification sequence can't be a
+// later one than the node's either: the node may not have installed that configuration yet.
 //
 // The application doesn't verify a carried proposal again. A new view carries it only if more than f nodes reported it
 // in flight in their view data, and a sync takes it only from more than f nodes whose view started with it. So an
 // honest node verified it when it was proposed, after the same previous decision. That is one honest node, where a
 // proposal decided in its own view was verified by more than f of them. If the verification gives the same result on
 // every node, as PBFT assumes, this makes no difference. The application may no longer accept the proposal: its
-// verification may depend on the time, or the node may have already appended it. If the nodes refused it, they would
-// complain about the new view and carry it into the next one, so it might never be decided.
+// verification may depend on the time, the node may have already appended it, or the application may have moved on
+// to a later verification sequence while the proposal was in flight. If the nodes refused it, they would complain
+// about the new view and carry it into the next one, so it might never be decided.
 func (v *View) verifyCarriedProposal(proposal types.Proposal, md *protos.ViewMetadata) ([]types.RequestInfo, error) {
 	if md.GetViewId() > v.Number {
 		return nil, fmt.Errorf("proposed in view %d, which is after view %d", md.GetViewId(), v.Number)
 	}
 
-	expectedSeq := v.Verifier.VerificationSequence()
-	if uint64(proposal.VerificationSequence) != expectedSeq {
-		return nil, fmt.Errorf("verification sequence %d, expected %d", proposal.VerificationSequence, expectedSeq)
+	verificationSeq := v.Verifier.VerificationSequence()
+	if uint64(proposal.VerificationSequence) > verificationSeq {
+		return nil, fmt.Errorf("verification sequence %d, which is after %d", proposal.VerificationSequence, verificationSeq)
 	}
 
-	if err := v.checkInFlight(proposal, expectedSeq); err != nil {
+	if err := v.checkInFlight(proposal); err != nil {
 		return nil, err
 	}
 
@@ -739,11 +741,13 @@ func (v *View) verifyCarriedProposal(proposal types.Proposal, md *protos.ViewMet
 }
 
 // checkInFlight returns an error if the node has another proposal in flight that it pre-prepared at the view's number
-// and sequence. The node may have voted for it, so it doesn't vote for another one there, unless the proposal in flight
-// is of an earlier configuration, which a reconfiguration ended.
-func (v *View) checkInFlight(proposal types.Proposal, verificationSeq uint64) error {
+// and sequence. The node may have voted for it, so it doesn't vote for another one there, also if the proposal in
+// flight is of another verification sequence: the application may move on while a proposal is in flight. After a
+// reconfiguration, a proposal that a faulty leader got pre-prepared at the next sequence before it was delivered then
+// stops the view there, until a view change.
+func (v *View) checkInFlight(proposal types.Proposal) error {
 	inFlight := v.InFlight.inFlightAt(v.Number, v.ProposalSequence)
-	if inFlight == nil || uint64(inFlight.VerificationSequence) != verificationSeq || inFlight.Digest() == proposal.Digest() {
+	if inFlight == nil || inFlight.Digest() == proposal.Digest() {
 		return nil
 	}
 	v.Logger.Warnf("Already has another proposal in flight at view %d and sequence %d", v.Number, v.ProposalSequence)

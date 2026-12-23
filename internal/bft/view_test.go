@@ -459,8 +459,9 @@ func TestBadPrePrepare(t *testing.T) {
 // TestViewRefusesAnotherProposalAtTheSequenceInFlight makes sure that a view that already has a proposal in flight that
 // the node pre-prepared at the view's number and sequence, and may have voted for, doesn't vote for another proposal of
 // the leader there, nor for another proposal carried into the view there, and complains. This holds also for a proposal
-// in flight that was carried, which keeps the metadata of an earlier view. A proposal in flight from an earlier view, or
-// of an earlier configuration, doesn't stop the view.
+// in flight that was carried, which keeps the metadata of an earlier view, and for a carried proposal of an earlier
+// verification sequence than the node's, whatever the verification sequence of the proposal in flight: the
+// application may have moved on while it was in flight. A proposal in flight from an earlier view doesn't stop the view.
 func TestViewRefusesAnotherProposalAtTheSequenceInFlight(t *testing.T) {
 	inFlightProposal := func(metadata *protos.ViewMetadata, verificationSequence int64) types.Proposal {
 		return types.Proposal{Payload: []byte{9}, Metadata: bft.MarshalOrPanic(metadata), VerificationSequence: verificationSequence}
@@ -487,35 +488,58 @@ func TestViewRefusesAnotherProposalAtTheSequenceInFlight(t *testing.T) {
 		inFlight    *bft.InFlightData
 		carried     bool // the view starts with the proposal carried into it, instead of getting a pre-prepare
 		refused     bool
+		// verificationSequence is the node's; the proposal's is 1
+		verificationSequence uint64
 	}{
 		{
-			description: "a proposal of the view",
-			inFlight:    stored(inFlightProposal(&protos.ViewMetadata{ViewId: 1}, 1)),
-			refused:     true,
+			description:          "a proposal of the view",
+			inFlight:             stored(inFlightProposal(&protos.ViewMetadata{ViewId: 1}, 1)),
+			refused:              true,
+			verificationSequence: 1,
 		},
 		{
-			description: "a proposal carried into the view",
-			inFlight:    prePrepared(1, inFlightProposal(&protos.ViewMetadata{ViewId: 0}, 1)),
-			refused:     true,
+			description:          "a proposal carried into the view",
+			inFlight:             prePrepared(1, inFlightProposal(&protos.ViewMetadata{ViewId: 0}, 1)),
+			refused:              true,
+			verificationSequence: 1,
 		},
 		{
-			description: "a proposal of an earlier view",
-			inFlight:    prePrepared(0, inFlightProposal(&protos.ViewMetadata{ViewId: 0}, 1)),
+			description:          "a proposal of an earlier view",
+			inFlight:             prePrepared(0, inFlightProposal(&protos.ViewMetadata{ViewId: 0}, 1)),
+			verificationSequence: 1,
 		},
 		{
-			description: "a proposal of an earlier configuration",
-			inFlight:    stored(inFlightProposal(&protos.ViewMetadata{ViewId: 1}, 0)),
+			description:          "a proposal of the view of an earlier verification sequence",
+			inFlight:             stored(inFlightProposal(&protos.ViewMetadata{ViewId: 1}, 0)),
+			refused:              true,
+			verificationSequence: 1,
 		},
 		{
-			description: "a proposal of the view, and another one carried into it",
-			inFlight:    stored(inFlightProposal(&protos.ViewMetadata{ViewId: 1}, 1)),
-			carried:     true,
-			refused:     true,
+			description:          "a proposal of the view, and another one carried into it",
+			inFlight:             stored(inFlightProposal(&protos.ViewMetadata{ViewId: 1}, 1)),
+			carried:              true,
+			refused:              true,
+			verificationSequence: 1,
 		},
 		{
-			description: "a proposal of an earlier view, and another one carried into the view",
-			inFlight:    prePrepared(0, inFlightProposal(&protos.ViewMetadata{ViewId: 0}, 1)),
-			carried:     true,
+			description:          "a proposal of an earlier view, and another one carried into the view",
+			inFlight:             prePrepared(0, inFlightProposal(&protos.ViewMetadata{ViewId: 0}, 1)),
+			carried:              true,
+			verificationSequence: 1,
+		},
+		{
+			description:          "a proposal of the view, and another one carried into it, both of an earlier verification sequence",
+			inFlight:             stored(inFlightProposal(&protos.ViewMetadata{ViewId: 1}, 1)),
+			carried:              true,
+			refused:              true,
+			verificationSequence: 2,
+		},
+		{
+			description:          "a proposal of the view, and another one carried into it of a later verification sequence",
+			inFlight:             stored(inFlightProposal(&protos.ViewMetadata{ViewId: 1}, 0)),
+			carried:              true,
+			refused:              true,
+			verificationSequence: 2,
 		},
 	} {
 		t.Run(test.description, func(t *testing.T) {
@@ -527,7 +551,7 @@ func TestViewRefusesAnotherProposalAtTheSequenceInFlight(t *testing.T) {
 			verifier := &mocks.VerifierMock{}
 			verifier.On("VerifyProposal", mock.Anything).Return(nil, nil)
 			verifier.On("RequestsFromProposal", mock.Anything).Return(nil)
-			verifier.On("VerificationSequence").Return(uint64(1))
+			verifier.On("VerificationSequence").Return(test.verificationSequence)
 			sent := make(chan *protos.Message, 10)
 			comm := &mocks.CommMock{}
 			comm.On("BroadcastConsensus", mock.Anything).Run(func(args mock.Arguments) { sent <- args.Get(0).(*protos.Message) })
@@ -1982,14 +2006,18 @@ func TestViewStartsWithACarriedProposal(t *testing.T) {
 // TestViewDoesNotVerifyACarriedProposalAgain makes sure that a view votes for its carried proposal without asking the
 // application to verify it again, also when the application would now reject it: an honest node verified it when it
 // was proposed, and the application may no longer accept it, for example because its verification depends on the time,
-// or because the node already decided it. The view takes the proposal's requests from RequestsFromProposal.
+// or because the node already decided it, or because the application moved on to a later verification sequence. The
+// view takes the proposal's requests from RequestsFromProposal.
 func TestViewDoesNotVerifyACarriedProposalAgain(t *testing.T) {
 	for _, test := range []struct {
-		description string
-		decided     bool
+		description          string
+		decided              bool
+		verificationSequence uint64
 	}{
-		{description: "not decided"},
-		{description: "decided", decided: true},
+		{description: "not decided", verificationSequence: 1},
+		{description: "decided", decided: true, verificationSequence: 1},
+		{description: "of an earlier verification sequence", verificationSequence: 2},
+		{description: "decided, of an earlier verification sequence", decided: true, verificationSequence: 2},
 	} {
 		t.Run(test.description, func(t *testing.T) {
 			sent := make(chan *protos.Message, 10)
@@ -2000,7 +2028,7 @@ func TestViewDoesNotVerifyACarriedProposalAgain(t *testing.T) {
 			verifier := &mocks.VerifierMock{}
 			verifier.On("VerifyProposal", mock.Anything).Return(nil, errors.New("no longer valid")).Maybe()
 			verifier.On("RequestsFromProposal", mock.Anything).Return(nil)
-			verifier.On("VerificationSequence").Return(uint64(1))
+			verifier.On("VerificationSequence").Return(test.verificationSequence)
 			view := newCarryingView(4, carriedProposal, comm, verifier)
 			view.InFlight = &bft.InFlightData{}
 			if test.decided {
@@ -2524,23 +2552,24 @@ func TestViewIgnoresACarriedProposalOfAnotherSequence(t *testing.T) {
 	}
 }
 
-// TestViewComplainsAboutABadCarriedProposal makes sure that a view still checks the verification sequence and the
-// view of a carried proposal, and complains and syncs instead of preparing it if they are wrong. It doesn't ask the
-// application for the requests of a proposal it refuses.
+// TestViewComplainsAboutABadCarriedProposal makes sure that a view still checks the view and the verification sequence
+// of a carried proposal, and complains and syncs instead of preparing it if it was proposed in a later view, or with a
+// later verification sequence than the node's: the node may not have installed that configuration yet. It doesn't ask
+// the application for the requests of a proposal it refuses.
 func TestViewComplainsAboutABadCarriedProposal(t *testing.T) {
-	otherVerificationSequence := carriedProposal
-	otherVerificationSequence.VerificationSequence = 2
 	laterView := carriedProposal
 	laterView.Metadata = bft.MarshalOrPanic(&protos.ViewMetadata{
 		ViewId: 3, LatestSequence: 5, DecisionsInView: 2, PrevCommitSignatureDigest: []byte{7},
 	})
+	laterVerificationSequence := carriedProposal
+	laterVerificationSequence.VerificationSequence = 2
 
 	for _, test := range []struct {
 		description string
 		carried     types.Proposal
 	}{
-		{description: "another verification sequence", carried: otherVerificationSequence},
 		{description: "proposed in a later view", carried: laterView},
+		{description: "of a later verification sequence", carried: laterVerificationSequence},
 	} {
 		t.Run(test.description, func(t *testing.T) {
 			complained := make(chan uint64, 1)
