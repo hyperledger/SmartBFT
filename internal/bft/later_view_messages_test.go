@@ -12,6 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func laterPrePrepare(view uint64) *protos.Message {
+	return &protos.Message{Content: &protos.Message_PrePrepare{PrePrepare: &protos.PrePrepare{View: view, Seq: 5}}}
+}
+
 func laterPrepare(view, seq uint64) *protos.Message {
 	return &protos.Message{Content: &protos.Message_Prepare{Prepare: &protos.Prepare{View: view, Seq: seq}}}
 }
@@ -23,13 +27,16 @@ func laterCommit(view uint64) *protos.Message {
 func TestLaterViewMessages(t *testing.T) {
 	t.Run("the view gets the latest message of each kind", func(t *testing.T) {
 		var l laterViewMessages
+		prePrepare := laterPrePrepare(1)
 		prepare5, prepare6, commit, other := laterPrepare(1, 5), laterPrepare(1, 6), laterCommit(1), laterPrepare(1, 5)
+		l.add(1, prePrepare)
 		l.add(1, prepare5)
 		l.add(1, prepare6)
 		l.add(1, commit)
 		l.add(2, other)
 
 		require.ElementsMatch(t, []laterViewMessage{
+			{sender: 1, msg: prePrepare},
 			{sender: 1, msg: prepare6},
 			{sender: 1, msg: commit},
 			{sender: 2, msg: other},
