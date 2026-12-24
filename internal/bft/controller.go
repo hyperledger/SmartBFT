@@ -6,6 +6,7 @@
 package bft
 
 import (
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -114,7 +115,8 @@ type Controller struct {
 	currViewLock   sync.RWMutex
 	currViewNumber uint64
 	// runningViewNumber is the number of the view in currView, which can be lower than currViewNumber while the
-	// controller changes the view. View messages for a later view are kept in laterViewMsgs until that view starts.
+	// controller changes the view. View messages for a later view or sequence are kept in laterViewMsgs (see
+	// laterViewMessages), also after a view gets them, until a later view, or a view at a later sequence, starts.
 	// It is written with currView, under currViewLock.
 	runningViewNumber uint64
 	laterViewMsgs     laterViewMessages
@@ -417,8 +419,9 @@ func (c *Controller) ProcessMessages(sender uint64, m *protos.Message) {
 	case *protos.Message_PrePrepare, *protos.Message_Prepare, *protos.Message_Commit:
 		c.currViewLock.RLock()
 		view := c.currView
-		if viewNumber(m) > c.runningViewNumber {
-			// the running view still gets it, since it may tell it that it is behind, and the later view gets it once it starts
+		if c.keepsForALaterStart(m) {
+			// the running view still gets it, since it may tell it that it is behind, and the view that starts at its
+			// view and sequence gets it then
 			c.laterViewMsgs.add(sender, m)
 		}
 		c.currViewLock.RUnlock()
@@ -477,6 +480,7 @@ func (c *Controller) convertViewMessageToHeartbeat(m *protos.Message) *protos.Me
 // isn't nil. The view says which carried proposal it starts with, if any (ProposerBuilder), and then the leader doesn't
 // propose there.
 func (c *Controller) startView(proposalSequence uint64, carried *types.Proposal) {
+	stopped, published := c.publishedViewSequence() // of the view that stopped, before the new one replaces it
 	view, initPhase, startsWith := c.ProposerBuilder.NewProposer(c.leaderID(), proposalSequence, c.currViewNumber, c.currDecisionsInView, c.quorum, carried)
 
 	if c.currViewNumber < c.minStartView {
@@ -493,10 +497,15 @@ func (c *Controller) startView(proposalSequence uint64, carried *types.Proposal)
 	c.currView = view
 	c.runningViewNumber = c.currViewNumber
 	c.currView.Start()
-	later := c.laterViewMsgs.take(c.currViewNumber)
+	later := c.laterViewMsgs.take(c.currViewNumber, c.startSeq)
+	if published && stopped.ViewNum == c.currViewNumber && stopped.ProposalSeq == c.startSeq {
+		// The view starts again where it stopped, and the stopped view got the messages and may have refused them: a
+		// pre-prepare it couldn't verify, or commits that made it sync and would make it sync again.
+		later = nil
+	}
 	c.currViewLock.Unlock()
 	if len(later) > 0 {
-		c.Logger.Debugf("Node %d passes %d messages it got for view %d before it started it to the view", c.ID, len(later), c.currViewNumber)
+		c.Logger.Debugf("Node %d passes %d messages it kept for view %d at sequence %d to the view", c.ID, len(later), c.currViewNumber, c.startSeq)
 		// not on the controller's goroutine, which the view may wait for when it handles them
 		go func() {
 			for _, lm := range later {
@@ -537,7 +546,7 @@ func (c *Controller) startLeftView() {
 	c.currViewLock.Lock()
 	c.currView = newLeftView(leader)
 	c.runningViewNumber = c.currViewNumber
-	c.laterViewMsgs.take(c.currViewNumber) // the node takes no part in the view
+	c.laterViewMsgs.take(c.currViewNumber, math.MaxUint64) // the node takes no part in the view, so they are dropped
 	c.currViewLock.Unlock()
 
 	c.LeaderMonitor.ChangeRole(Follower, c.currViewNumber, leader)
@@ -690,14 +699,27 @@ func sameCarried(a, b *types.Proposal) bool {
 	return sameProposal(*a, *b)
 }
 
+// keepsForALaterStart returns whether the controller keeps the given view message for a view it starts later
+// (laterViewMessages). The caller must hold currViewLock.
+func (c *Controller) keepsForALaterStart(m *protos.Message) bool {
+	view := viewNumber(m)
+	return view > c.runningViewNumber || view == c.runningViewNumber && proposalSequence(m) >= c.runningViewSequence().ProposalSeq
+}
+
 // runningViewSequence returns the sequence that the current view is at and the decisions it counted, or zeros if no
 // view stored them, which makes changeView restart the view.
 func (c *Controller) runningViewSequence() ViewSequence {
-	if c.ViewSequences == nil {
-		return ViewSequence{}
-	}
-	viewSequence, _ := c.ViewSequences.Load().(ViewSequence)
+	viewSequence, _ := c.publishedViewSequence()
 	return viewSequence
+}
+
+// publishedViewSequence returns the sequence the last view published, and whether a view published one.
+func (c *Controller) publishedViewSequence() (ViewSequence, bool) {
+	if c.ViewSequences == nil {
+		return ViewSequence{}, false
+	}
+	viewSequence, published := c.ViewSequences.Load().(ViewSequence)
+	return viewSequence, published
 }
 
 // abortView stops the current view. The caller must hold viewTransitionLock.

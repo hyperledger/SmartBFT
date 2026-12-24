@@ -12,10 +12,12 @@ import (
 )
 
 // laterViewMessages keeps the view messages (pre-prepares, prepares and commits) that the controller gets for a view
-// later than the one it runs, so that the view gets them once it starts. Until then the controller hands them only to
-// the view it runs, which doesn't vote with them, so without this a node that starts a view after the others misses
-// the votes they sent it in that view. For each sender it keeps only the latest message of each kind for the latest
-// view it sent one for, so it holds at most three messages for each node.
+// later than the one it runs, or for that view from the sequence it runs on, so that a view that starts there later gets
+// them. The running view doesn't vote with those of a later view, drops those for a sequence after the next one, and
+// loses the others if a sync starts it again. Without this, a node that starts a view after the others, or that a sync
+// brings to a sequence the others already sent their messages for, misses the votes they sent it there. For each sender
+// it keeps only one message of each kind, the one for the latest view and sequence it sent one for, so it holds at most
+// three messages for each node.
 type laterViewMessages struct {
 	lock     sync.Mutex
 	bySender map[uint64]*senderLaterView
@@ -31,7 +33,7 @@ type laterViewMessage struct {
 	msg    *protos.Message
 }
 
-// add keeps the given view message, which is for a later view than the one the controller runs.
+// add keeps the given view message, which is ahead of the view the controller runs.
 func (l *laterViewMessages) add(sender uint64, m *protos.Message) {
 	var kind int
 	switch {
@@ -59,27 +61,42 @@ func (l *laterViewMessages) add(sender uint64, m *protos.Message) {
 	case kept.view > view:
 		return
 	}
+	if old := kept.msgs[kind]; old != nil && proposalSequence(old) > proposalSequence(m) {
+		return // a sync may need the one for the later sequence
+	}
 	kept.msgs[kind] = m
 }
 
-// take returns the messages kept for the given view, which the controller now runs, and drops them and all those
-// kept for earlier views.
-func (l *laterViewMessages) take(view uint64) []laterViewMessage {
+// take returns the messages kept for the given view from the given sequence on, and drops those kept for earlier views
+// or sequences. It keeps the ones it returns, since the view drops those for a sequence after the next one but needs
+// them once it gets there.
+func (l *laterViewMessages) take(view, seq uint64) []laterViewMessage {
 	l.lock.Lock()
 	defer l.lock.Unlock()
 	var taken []laterViewMessage
 	for sender, kept := range l.bySender {
-		if kept.view > view {
+		switch {
+		case kept.view > view:
+			continue
+		case kept.view < view:
+			delete(l.bySender, sender)
 			continue
 		}
-		if kept.view == view {
-			for _, m := range kept.msgs {
-				if m != nil {
-					taken = append(taken, laterViewMessage{sender: sender, msg: m})
-				}
+		var left bool
+		for kind, m := range kept.msgs {
+			if m == nil {
+				continue
 			}
+			if proposalSequence(m) < seq {
+				kept.msgs[kind] = nil
+				continue
+			}
+			taken = append(taken, laterViewMessage{sender: sender, msg: m})
+			left = true
 		}
-		delete(l.bySender, sender)
+		if !left {
+			delete(l.bySender, sender)
+		}
 	}
 	return taken
 }
