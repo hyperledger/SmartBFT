@@ -638,6 +638,10 @@ func (w *WriteAheadLogFile) truncateAndCloseLogFile() error {
 
 	offset, err := w.logFile.Seek(0, io.SeekCurrent)
 	if err != nil {
+		if closeErr := w.logFile.Close(); closeErr != nil {
+			return errors.Join(err, closeErr)
+		}
+
 		return err
 	}
 
