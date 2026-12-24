@@ -216,6 +216,21 @@ func TestWriteAheadLogFile_Close(t *testing.T) {
 		expectedFileName := fmt.Sprintf(walFileTemplate, 1)
 		verifyFirstFileCreation(t, logger, dirPath, expectedFileName, crc)
 	})
+
+	t.Run("Closes the log file when it cannot find the offset to truncate at", func(t *testing.T) {
+		wal, err := Create(logger, filepath.Join(testDir, "cannot-seek"), nil)
+		require.NoError(t, err)
+		require.NoError(t, wal.logFile.Close())
+		// Seek fails on a pipe.
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
+		wal.logFile = r
+
+		require.Error(t, wal.Close())
+		_, err = r.Stat()
+		require.ErrorIs(t, err, os.ErrClosed, "the log file was left open")
+	})
 }
 
 func TestWriteAheadLogFile_Append(t *testing.T) {
