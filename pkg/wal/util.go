@@ -204,13 +204,22 @@ func copyFile(source, target string) error {
 	return output.Close()
 }
 
-func truncateCloseFile(f *os.File, offset int64) error {
+type truncatableFile interface {
+	Name() string
+	Truncate(int64) error
+	Sync() error
+	Close() error
+}
+
+func truncateCloseFile(f truncatableFile, offset int64) error {
 	if err := f.Truncate(offset); err != nil {
-		return fmt.Errorf("failed to truncate at: %d; log file: %s; error: %w", offset, f.Name(), err)
+		err = fmt.Errorf("failed to truncate at: %d; log file: %s; error: %w", offset, f.Name(), err)
+		return errors.Join(err, f.Close())
 	}
 
 	if err := f.Sync(); err != nil {
-		return fmt.Errorf("failed to sync log file: %s; error: %w", f.Name(), err)
+		err = fmt.Errorf("failed to sync log file: %s; error: %w", f.Name(), err)
+		return errors.Join(err, f.Close())
 	}
 
 	if err := f.Close(); err != nil {
