@@ -139,6 +139,37 @@ func TestControllerDecideViewBookkeeping(t *testing.T) {
 		require.Equal(t, controller.leaderID(), restarted.LeaderID)
 	})
 
+	t.Run("decision the checkpoint is past, delivered by MutuallyExclusiveDeliver", func(t *testing.T) {
+		// The checkpoint is already at sequence 7, so MutuallyExclusiveDeliver syncs instead of delivering, and the sync
+		// brings sequence 9, the third decision of view 2.
+		view := &View{Number: 2, LeaderID: 3, abortChan: make(chan struct{})}
+		controller := newRotatingController(t, view)
+		controller.RequestPool = &timersPool{}
+		controller.InFlight = &InFlightData{}
+		builder := withRecordingBuilder(t, controller)
+		var delivered int
+		controller.Application = applicationFunc(func(types.Proposal, []types.Signature) types.Reconfig {
+			delivered++
+			return types.Reconfig{}
+		})
+		controller.Deliver = &MutuallyExclusiveDeliver{C: controller}
+		synced, err := proto.Marshal(&protos.ViewMetadata{ViewId: 2, LatestSequence: 9, DecisionsInView: 3})
+		require.NoError(t, err)
+		controller.Synchronizer = &stubSynchronizer{response: types.SyncResponse{Latest: types.Decision{Proposal: types.Proposal{Metadata: synced}}}}
+		checkpoint, err := proto.Marshal(&protos.ViewMetadata{ViewId: 2, LatestSequence: 7, DecisionsInView: 1})
+		require.NoError(t, err)
+		controller.Checkpoint.Set(types.Proposal{Metadata: checkpoint}, nil)
+
+		controller.decide(decisionInView(t, view, 2, 6))
+		require.Zero(t, delivered, "a decision behind the checkpoint was delivered")
+		require.Equal(t, uint64(9), controller.latestSeq())
+		require.Equal(t, []uint64{2}, builder.started(), "the view must restart after the checkpoint")
+		restarted := builder.views[0]
+		require.Equal(t, uint64(10), restarted.ProposalSequence)
+		require.Equal(t, uint64(4), restarted.DecisionsInView)
+		require.Equal(t, controller.leaderID(), restarted.LeaderID)
+	})
+
 	t.Run("decision the checkpoint is past, of a later view", func(t *testing.T) {
 		// As a sync does, the node moves to the view of the checkpoint, with the decisions in that view.
 		view := &View{Number: 2, LeaderID: 3, abortChan: make(chan struct{})}
@@ -176,7 +207,7 @@ func TestControllerDecideViewBookkeeping(t *testing.T) {
 		controller := newRotatingController(t, view)
 		controller.ViewChanger = &ViewChanger{informChan: make(chan uint64, 1)}
 		builder := restartsAfterTheCheckpoint(t, controller, &protos.ViewMetadata{ViewId: 3, LatestSequence: 9, DecisionsInView: 3})
-		// The view changer stops the view right after decide checks it without the lock, where decide logs this.
+		// The view stops when the node logs that the checkpoint is past the decision, before it checks the view again.
 		basicLog, err := zap.NewDevelopment()
 		require.NoError(t, err)
 		controller.Logger = basicLog.WithOptions(zap.Hooks(func(entry zapcore.Entry) error {
@@ -193,6 +224,41 @@ func TestControllerDecideViewBookkeeping(t *testing.T) {
 		require.NotNil(t, controller.InFlight.InFlightProposal(), "the in-flight data was changed while the view may still write it")
 		require.Zero(t, controller.RequestPool.(*timersPool).restarts, "the request timers were restarted")
 		require.Empty(t, controller.ViewChanger.informChan, "the view changer was told of a view the node didn't move to")
+	})
+
+	t.Run("decision the checkpoint is past, and moves further before the view can restart", func(t *testing.T) {
+		// The view changer delivers a decision while decide waits for viewTransitionLock, which the view changer may
+		// hold, so the view restarts after the checkpoint as it is once decide has the lock.
+		view := &View{Number: 2, LeaderID: 3, abortChan: make(chan struct{})}
+		controller := newRotatingController(t, view)
+		builder := restartsAfterTheCheckpoint(t, controller, &protos.ViewMetadata{ViewId: 2, LatestSequence: 9, DecisionsInView: 3})
+		deliver := controller.Deliver
+		delivered := make(chan struct{})
+		controller.Deliver = applicationFunc(func(proposal types.Proposal, signatures []types.Signature) types.Reconfig {
+			defer close(delivered)
+			return deliver.Deliver(proposal, signatures)
+		})
+		later, err := proto.Marshal(&protos.ViewMetadata{ViewId: 2, LatestSequence: 12, DecisionsInView: 6})
+		require.NoError(t, err)
+
+		decision := decisionInView(t, view, 2, 6)
+		controller.viewTransitionLock.Lock()
+		decided := make(chan struct{})
+		go func() {
+			defer close(decided)
+			controller.decide(decision)
+		}()
+		<-delivered
+		time.Sleep(100 * time.Millisecond) // decide goes on until it needs the lock
+		controller.Checkpoint.Set(types.Proposal{Metadata: later}, nil)
+		controller.viewTransitionLock.Unlock()
+		<-decided
+
+		require.Equal(t, []uint64{2}, builder.started())
+		restarted := builder.views[0]
+		require.Equal(t, uint64(13), restarted.ProposalSequence, "the view restarted after an earlier checkpoint")
+		require.Equal(t, uint64(7), restarted.DecisionsInView)
+		require.Equal(t, controller.leaderID(), restarted.LeaderID)
 	})
 
 	t.Run("decision the checkpoint is past, without leader rotation", func(t *testing.T) {

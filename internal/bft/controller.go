@@ -563,9 +563,8 @@ func (c *Controller) startLeftView() {
 }
 
 // changeView aborts the current view and starts the given view at the given sequence, with the given decisions in it
-// and the given carried proposal for that sequence, if it isn't nil. A new view change, a sync and a leader rotation
-// all call it. It does nothing for an earlier view or a view the node left, and it keeps the current view if that is
-// already the requested one. A restart of the current view at the sequence it started at keeps the carried proposal it
+// and the given carried proposal for that sequence, if it isn't nil. It does nothing for an earlier view or a view the
+// node left, and it keeps the current view if that is already the requested one. A restart of the current view at the sequence it started at keeps the carried proposal it
 // started with, and a different carried proposal there is refused, since the view may have voted for or proposed
 // another proposal there.
 func (c *Controller) changeView(newViewNumber uint64, newProposalSequence uint64, newDecisionsInView uint64, carried *types.Proposal) {
@@ -575,28 +574,45 @@ func (c *Controller) changeView(newViewNumber uint64, newProposalSequence uint64
 	c.changeViewLocked(newViewNumber, newProposalSequence, newDecisionsInView, carried)
 }
 
-// restartDecidingView is changeView for the view that decided, unless that view was replaced or stopped meanwhile, as
-// the view changer may already have saved the next view. If checkpoint isn't nil, it then drops an in-flight proposal
-// the checkpoint is past, still under the lock, so that the view changer doesn't send it in its view data.
-func (c *Controller) restartDecidingView(deciding Proposer, newViewNumber, newProposalSequence, newDecisionsInView uint64, checkpoint *protos.ViewMetadata) bool {
+// restartAfterDecision restarts the deciding view after the decision if restart, or after the checkpoint, as a sync
+// does, if a sync replaced the delivery and the checkpoint is past the decision, and then drops an in-flight proposal
+// the checkpoint is past. It reads the checkpoint under viewTransitionLock, so a decision the view changer delivered
+// while holding the lock is counted. It doesn't restart a view that was replaced or stopped meanwhile. It returns
+// whether it started a view, and in which view.
+func (c *Controller) restartAfterDecision(deciding Proposer, decided *protos.ViewMetadata, restart bool) (bool, uint64) {
 	c.viewTransitionLock.Lock()
 	defer c.viewTransitionLock.Unlock()
+
+	view := c.getCurrentViewNumber()
+	restartView, restartSeq, restartDecisions := view, decided.GetLatestSequence()+1, c.getCurrentDecisionsInView()
+	lastDecision, _ := c.Checkpoint.Get()
+	checkpoint := c.metadataOf(lastDecision)
+	behind := checkpoint.GetLatestSequence() > decided.GetLatestSequence()
+	if behind {
+		c.Logger.Infof("Node %d decided sequence %d, but the checkpoint is at sequence %d of view %d", c.ID, decided.GetLatestSequence(), checkpoint.GetLatestSequence(), checkpoint.GetViewId())
+		restartView = max(view, checkpoint.GetViewId())
+		restartSeq, restartDecisions = continuesAfter(checkpoint, view, restartDecisions)
+	}
+	if !restart && !behind {
+		return false, 0
+	}
 
 	c.currViewLock.RLock()
 	current := c.currView
 	c.currViewLock.RUnlock()
 	if current != deciding || deciding.Stopped() {
 		c.Logger.Debugf("Node %d doesn't restart the view that decided, since it was replaced or stopped", c.ID)
-		return false
+		return false, 0
 	}
 
-	if !c.changeViewLocked(newViewNumber, newProposalSequence, newDecisionsInView, nil) {
-		return false
+	c.Logger.Debugf("Restarting in view %d at sequence %d with %d decisions", restartView, restartSeq, restartDecisions)
+	if !c.changeViewLocked(restartView, restartSeq, restartDecisions, nil) {
+		return false, 0
 	}
-	if checkpoint != nil {
+	if behind {
 		c.maybePruneInFlight(checkpoint)
 	}
-	return true
+	return true, restartView
 }
 
 // changeViewLocked is changeView for a caller that holds viewTransitionLock. It returns whether it started a view.
@@ -1050,27 +1066,12 @@ func (c *Controller) decide(d decision) {
 		// proposal before the view change, follows.
 		restart = c.leaderID() != d.view.GetLeaderID()
 	}
-	restartView, restartSeq, restartDecisions := view, md.GetLatestSequence()+1, c.getCurrentDecisionsInView()
-	var pastCheckpoint *protos.ViewMetadata
-	// If a sync replaced the delivery (MutuallyExclusiveDeliver), the checkpoint is past the decision, and the node
-	// continues after it as a sync does.
-	lastDecision, _ := c.Checkpoint.Get()
-	if checkpoint := c.metadataOf(lastDecision); checkpoint.GetLatestSequence() > md.GetLatestSequence() {
-		c.Logger.Infof("Node %d decided sequence %d, but the checkpoint is at sequence %d of view %d", c.ID, md.GetLatestSequence(), checkpoint.GetLatestSequence(), checkpoint.GetViewId())
-		pastCheckpoint = checkpoint
-		restart = true
-		restartView = max(view, checkpoint.GetViewId())
-		restartSeq, restartDecisions = continuesAfter(checkpoint, view, restartDecisions)
-	}
-	if restart {
-		c.Logger.Debugf("Restarting in view %d at sequence %d with %d decisions", restartView, restartSeq, restartDecisions)
-		if c.restartDecidingView(d.view, restartView, restartSeq, restartDecisions, pastCheckpoint) {
-			if restartView > view {
-				c.ViewChanger.InformNewView(restartView)
-			}
-			c.Logger.Debugf("Restarting timers in request pool due to the view restart")
-			c.RequestPool.RestartTimers()
+	if restarted, restartView := c.restartAfterDecision(d.view, md, restart); restarted {
+		if restartView > view {
+			c.ViewChanger.InformNewView(restartView)
 		}
+		c.Logger.Debugf("Restarting timers in request pool due to the view restart")
+		c.RequestPool.RestartTimers()
 	}
 	c.MaybePruneRevokedRequests()
 	if iAm, _ := c.iAmTheLeader(); iAm {

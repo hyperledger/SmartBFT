@@ -1494,16 +1494,24 @@ func TestInFlightProposalInViewData(t *testing.T) {
 		{
 			description: "in flight is after last decision",
 			getInFlight: func() *bft.InFlightData {
-				inFlight := &bft.InFlightData{}
-				proposal := lastDecision
-				proposal.Metadata = bft.MarshalOrPanic(&protos.ViewMetadata{
-					LatestSequence: 2,
-					ViewId:         0,
-				})
-				inFlight.StoreProposal(proposal)
-				return inFlight
+				return inFlightAt(2)
 			},
 			expectInflight: true,
+		},
+		{
+			// for example, the node decided past it by a sync, which didn't prune it
+			description: "in flight is before last decision",
+			getInFlight: func() *bft.InFlightData {
+				return inFlightAt(0)
+			},
+			expectInflight: false,
+		},
+		{
+			description: "in flight is more than one sequence after last decision",
+			getInFlight: func() *bft.InFlightData {
+				return inFlightAt(3)
+			},
+			expectInflight: false,
 		},
 	} {
 		t.Run(test.description, func(t *testing.T) {
@@ -1563,6 +1571,7 @@ func TestInFlightProposalInViewData(t *testing.T) {
 				require.Nil(t, viewData.GetInFlightProposal())
 			}
 			require.NotNil(t, viewData.GetLastDecision())
+			require.NoError(t, bft.ValidateInFlight(viewData.GetInFlightProposal(), 1), "the others reject the view data")
 			comm.AssertCalled(t, "SendConsensus", uint64(1), mock.Anything)
 
 			vc.Stop()
@@ -1572,6 +1581,15 @@ func TestInFlightProposalInViewData(t *testing.T) {
 			state.AssertNumberOfCalls(t, "Save", 1)
 		})
 	}
+}
+
+// inFlightAt returns in flight data with a proposal for the given sequence.
+func inFlightAt(seq uint64) *bft.InFlightData {
+	inFlight := &bft.InFlightData{}
+	proposal := lastDecision
+	proposal.Metadata = bft.MarshalOrPanic(&protos.ViewMetadata{LatestSequence: seq})
+	inFlight.StoreProposal(proposal)
+	return inFlight
 }
 
 func TestValidateLastDecision(t *testing.T) {
@@ -2675,7 +2693,7 @@ func TestCommitWhileHavingInFlight(t *testing.T) {
 	basicLog, err := zap.NewDevelopment()
 	require.NoError(t, err)
 	log := basicLog.WithOptions(zap.Hooks(func(entry zapcore.Entry) error {
-		if strings.Contains(entry.Message, "Node 1's in flight proposal sequence is 1 while already committed decision 2, but that is because it committed it during the view change") {
+		if strings.Contains(entry.Message, "Node 1's in flight proposal is for sequence 1 while its last decision is for sequence 2, so it isn't in flight") {
 			reasonAboutInFlightLowerThanLatestDecision.Done()
 		}
 		return nil

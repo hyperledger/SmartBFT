@@ -102,18 +102,17 @@ type ViewChanger struct {
 	// Consensus sets it when the write ahead log ends with a view change record for a view that is not older
 	// than the view the node starts in: the node may have sent its view data for the next view before it stopped,
 	// so it moves to that view again and sends its view data, instead of acting in the view it starts in.
-	Restore                   chan struct{}
-	InMsqQSize                int
-	incMsgs                   chan *incMsg
-	viewChangeMsgs            *voteSet
-	viewDataMsgs              *voteSet
-	nvs                       *nextViews
-	realView                  uint64
-	currView                  uint64
-	nextView                  uint64
-	startChangeChan           chan *change
-	informChan                chan uint64
-	committedDuringViewChange *protos.ViewMetadata
+	Restore         chan struct{}
+	InMsqQSize      int
+	incMsgs         chan *incMsg
+	viewChangeMsgs  *voteSet
+	viewDataMsgs    *voteSet
+	nvs             *nextViews
+	realView        uint64
+	currView        uint64
+	nextView        uint64
+	startChangeChan chan *change
+	informChan      chan uint64
 
 	stopOnce sync.Once
 	stopChan chan struct{}
@@ -539,14 +538,11 @@ func (v *ViewChanger) getInFlight(lastDecision *protos.Proposal, inFlight *types
 	if err := proto.Unmarshal(lastDecision.GetMetadata(), lastDecisionMetadata); err != nil {
 		v.Logger.Panicf("Node %d is unable to unmarshal its own last decision metadata from checkpoint, err: %v", v.SelfID, err)
 	}
-	if inFlightMetadata.GetLatestSequence() == lastDecisionMetadata.GetLatestSequence() {
-		v.Logger.Debugf("Node %d's in flight proposal and the last decision has the same sequence: %d", v.SelfID, inFlightMetadata.GetLatestSequence())
-		return nil // this is not an actual in flight proposal
-	}
-	if inFlightMetadata.GetLatestSequence()+1 == lastDecisionMetadata.GetLatestSequence() && v.committedDuringViewChange != nil &&
-		v.committedDuringViewChange.GetLatestSequence() == lastDecisionMetadata.GetLatestSequence() {
-		v.Logger.Infof("Node %d's in flight proposal sequence is %d while already committed decision %d, "+
-			"but that is because it committed it during the view change", v.SelfID, inFlightMetadata.GetLatestSequence(), lastDecisionMetadata.GetLatestSequence())
+	// Only a proposal for the sequence after the last decision is in flight, which is what the others accept
+	// (ValidateInFlight). One for an earlier sequence was decided, for example during the view change or by a sync.
+	if inFlightMetadata.GetLatestSequence() != lastDecisionMetadata.GetLatestSequence()+1 {
+		v.Logger.Debugf("Node %d's in flight proposal is for sequence %d while its last decision is for sequence %d, so it isn't in flight",
+			v.SelfID, inFlightMetadata.GetLatestSequence(), lastDecisionMetadata.GetLatestSequence())
 		return nil
 	}
 	return proposal
@@ -683,14 +679,6 @@ func (v *ViewChanger) checkLastDecision(svd *protos.SignedViewData, sender uint6
 		VerificationSequence: int64(vd.GetLastDecision().GetVerificationSequence()),
 	}
 	v.deliverDecision(proposal, signatures)
-
-	// Make note that we have advanced the sequence during a view change,
-	// so our in-flight sequence may be behind.
-	md := &protos.ViewMetadata{}
-	if err = proto.Unmarshal(proposal.Metadata, md); err != nil {
-		v.Logger.Panicf("Node %d got %s from %d, but was unable to unmarshal proposal metadata, err: %v", v.SelfID, signedViewDataToString(svd), sender, err)
-	}
-	v.committedDuringViewChange = md
 
 	select { // if there was a delivery with a reconfig we need to stop here before verify signature
 	case <-v.stopChan:
