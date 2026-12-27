@@ -138,6 +138,24 @@ func TestInFlightProposalLatest(t *testing.T) {
 	require.Equal(t, prop, *ifp.InFlightProposal())
 }
 
+// TestInFlightProposalIsClearedOnlyIfStillTheOneRead makes sure that clearIfStill clears the proposal that was read,
+// also once it is prepared, but not a proposal stored after it was read.
+func TestInFlightProposalIsClearedOnlyIfStillTheOneRead(t *testing.T) {
+	ifp := &InFlightData{}
+	ifp.StoreProposal(types.Proposal{Metadata: MarshalOrPanic(&protos.ViewMetadata{LatestSequence: 1})})
+	read := ifp.InFlightProposal()
+	next := types.Proposal{Metadata: MarshalOrPanic(&protos.ViewMetadata{LatestSequence: 2})}
+	ifp.StoreProposal(next)
+	require.False(t, ifp.clearIfStill(read))
+	require.Equal(t, next, *ifp.InFlightProposal())
+
+	read = ifp.InFlightProposal()
+	ifp.StorePrepares(0, 2)
+	require.True(t, ifp.clearIfStill(read))
+	require.Nil(t, ifp.InFlightProposal())
+	require.False(t, ifp.clearIfStill(read), "there is nothing to clear")
+}
+
 func TestInFlightProposalStaysPreparedWhenStoredAgain(t *testing.T) {
 	proposal := func() types.Proposal {
 		return types.Proposal{

@@ -6,6 +6,7 @@
 package bft
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	protos "github.com/hyperledger/SmartBFT/smartbftprotos"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -67,7 +69,7 @@ func TestControllerDecideViewBookkeeping(t *testing.T) {
 		builder := &recordingProposerBuilder{}
 		controller.ProposerBuilder = builder
 		controller.LeaderMonitor = abortTestLeaderMonitor{}
-		controller.RequestPool = timersPool{}
+		controller.RequestPool = &timersPool{}
 		t.Cleanup(func() {
 			for _, started := range builder.views {
 				started.Abort()
@@ -97,7 +99,7 @@ func TestControllerDecideViewBookkeeping(t *testing.T) {
 		builder := &recordingProposerBuilder{}
 		controller.ProposerBuilder = builder
 		controller.LeaderMonitor = abortTestLeaderMonitor{}
-		controller.RequestPool = timersPool{}
+		controller.RequestPool = &timersPool{}
 		t.Cleanup(func() {
 			for _, started := range builder.views {
 				started.Abort()
@@ -118,6 +120,92 @@ func TestControllerDecideViewBookkeeping(t *testing.T) {
 		require.Equal(t, uint64(6), restarted.ProposalSequence)
 		require.Equal(t, uint64(0), restarted.DecisionsInView)
 		require.Empty(t, controller.leaderToken)
+	})
+
+	t.Run("decision the checkpoint is past, with leader rotation", func(t *testing.T) {
+		// The checkpoint is at sequence 9, the third decision of view 2, so the view restarts at 10 with four decisions.
+		view := &View{Number: 2, LeaderID: 3, abortChan: make(chan struct{})}
+		controller := newRotatingController(t, view)
+		builder := restartsAfterTheCheckpoint(t, controller, &protos.ViewMetadata{ViewId: 2, LatestSequence: 9, DecisionsInView: 3})
+		decided := decisionInView(t, view, 2, 6)
+		controller.InFlight.StoreProposal(decided.proposal)
+
+		controller.decide(decided)
+		require.Nil(t, controller.InFlight.InFlightProposal(), "the stale in-flight proposal was kept")
+		require.Equal(t, []uint64{2}, builder.started(), "the view must restart after the checkpoint")
+		restarted := builder.views[0]
+		require.Equal(t, uint64(10), restarted.ProposalSequence)
+		require.Equal(t, uint64(4), restarted.DecisionsInView)
+		require.Equal(t, controller.leaderID(), restarted.LeaderID)
+	})
+
+	t.Run("decision the checkpoint is past, of a later view", func(t *testing.T) {
+		// As a sync does, the node moves to the view of the checkpoint, with the decisions in that view.
+		view := &View{Number: 2, LeaderID: 3, abortChan: make(chan struct{})}
+		controller := newRotatingController(t, view)
+		controller.ViewChanger = &ViewChanger{informChan: make(chan uint64, 1)}
+		builder := restartsAfterTheCheckpoint(t, controller, &protos.ViewMetadata{ViewId: 3, LatestSequence: 9, DecisionsInView: 3})
+
+		controller.decide(decisionInView(t, view, 2, 6))
+		require.Equal(t, []uint64{3}, builder.started(), "the node must move to the view of the checkpoint")
+		restarted := builder.views[0]
+		require.Equal(t, uint64(10), restarted.ProposalSequence)
+		require.Equal(t, uint64(4), restarted.DecisionsInView)
+		require.Equal(t, controller.leaderID(), restarted.LeaderID)
+		require.Equal(t, uint64(3), <-controller.ViewChanger.informChan, "the view changer wasn't told of the view")
+	})
+
+	t.Run("decision the checkpoint is past, in a view the node left", func(t *testing.T) {
+		// No view starts, so the request timers, which the view change stopped, and the in-flight data stay as they are.
+		view := &View{Number: 2, LeaderID: 3, abortChan: make(chan struct{})}
+		controller := newRotatingController(t, view)
+		builder := restartsAfterTheCheckpoint(t, controller, &protos.ViewMetadata{ViewId: 2, LatestSequence: 9, DecisionsInView: 3})
+		controller.minStartView = 3
+		decided := decisionInView(t, view, 2, 6)
+		controller.InFlight.StoreProposal(decided.proposal)
+
+		controller.decide(decided)
+		require.Empty(t, builder.started())
+		require.Zero(t, controller.RequestPool.(*timersPool).restarts, "the request timers were restarted")
+		require.NotNil(t, controller.InFlight.InFlightProposal(), "the in-flight data was changed while the view may still write it")
+	})
+
+	t.Run("decision the checkpoint is past, of a view the view changer stops meanwhile", func(t *testing.T) {
+		// The view changer may already have saved the next view, so the node doesn't move on, and leaves the rest as is.
+		view := &View{Number: 2, LeaderID: 3, abortChan: make(chan struct{})}
+		controller := newRotatingController(t, view)
+		controller.ViewChanger = &ViewChanger{informChan: make(chan uint64, 1)}
+		builder := restartsAfterTheCheckpoint(t, controller, &protos.ViewMetadata{ViewId: 3, LatestSequence: 9, DecisionsInView: 3})
+		// The view changer stops the view right after decide checks it without the lock, where decide logs this.
+		basicLog, err := zap.NewDevelopment()
+		require.NoError(t, err)
+		controller.Logger = basicLog.WithOptions(zap.Hooks(func(entry zapcore.Entry) error {
+			if strings.Contains(entry.Message, "but the checkpoint is at") {
+				view.stop()
+			}
+			return nil
+		})).Sugar()
+		decided := decisionInView(t, view, 2, 6)
+		controller.InFlight.StoreProposal(decided.proposal)
+
+		controller.decide(decided)
+		require.Empty(t, builder.started(), "a view the view changer stopped was started again")
+		require.NotNil(t, controller.InFlight.InFlightProposal(), "the in-flight data was changed while the view may still write it")
+		require.Zero(t, controller.RequestPool.(*timersPool).restarts, "the request timers were restarted")
+		require.Empty(t, controller.ViewChanger.informChan, "the view changer was told of a view the node didn't move to")
+	})
+
+	t.Run("decision the checkpoint is past, without leader rotation", func(t *testing.T) {
+		view := &View{abortChan: make(chan struct{})}
+		controller := newDecidingController(t, view)
+		builder := restartsAfterTheCheckpoint(t, controller, &protos.ViewMetadata{LatestSequence: 3, DecisionsInView: 2})
+
+		controller.decide(decisionInView(t, view, 0, 1))
+		require.Equal(t, []uint64{0}, builder.started(), "the view must restart after the checkpoint")
+		restarted := builder.views[0]
+		require.Equal(t, uint64(4), restarted.ProposalSequence)
+		require.Equal(t, uint64(3), restarted.DecisionsInView)
+		require.Len(t, controller.leaderToken, 1)
 	})
 
 	t.Run("view replaced", func(t *testing.T) {
@@ -220,6 +308,22 @@ func decisionInView(t *testing.T, view Proposer, proposedInView, seq uint64) dec
 	return d
 }
 
+// restartsAfterTheCheckpoint makes delivering a decision bring the checkpoint to a later decision with the given
+// metadata instead, as MutuallyExclusiveDeliver does with a sync when the checkpoint is past the decision, and returns
+// the builder of the views the controller restarts.
+func restartsAfterTheCheckpoint(t *testing.T, controller *Controller, checkpoint *protos.ViewMetadata) *recordingProposerBuilder {
+	metadata, err := proto.Marshal(checkpoint)
+	require.NoError(t, err)
+	controller.Deliver = applicationFunc(func(types.Proposal, []types.Signature) types.Reconfig {
+		controller.Checkpoint.Set(types.Proposal{Metadata: metadata}, nil)
+		return types.Reconfig{}
+	})
+	controller.RequestPool = &timersPool{}
+	controller.InFlight = &InFlightData{}
+
+	return withRecordingBuilder(t, controller)
+}
+
 // removingPool is a request pool that records the requests removed from it.
 type removingPool struct {
 	timersPool
@@ -240,12 +344,13 @@ func isClosed(c chan struct{}) bool {
 	}
 }
 
-// timersPool is a request pool that only restarts its timers.
+// timersPool is a request pool that only restarts its timers, and counts how often it does.
 type timersPool struct {
 	RequestPool
+	restarts int
 }
 
-func (timersPool) RestartTimers() {}
+func (p *timersPool) RestartTimers() { p.restarts++ }
 
 func newDecision(t *testing.T, view Proposer) decision {
 	metadata, err := proto.Marshal(&protos.ViewMetadata{})

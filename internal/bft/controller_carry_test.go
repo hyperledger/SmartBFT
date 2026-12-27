@@ -266,7 +266,8 @@ func TestDecidedCarriedProposal(t *testing.T) {
 
 // TestDecidedProposalIsNotDeliveredAgain makes sure that the controller doesn't deliver a decision it already has, as a
 // node does that votes again in a later view for a proposal it decided in an earlier one, and that the decision doesn't
-// count in the later view, so the leader doesn't rotate. Other decisions are delivered as before.
+// count in the later view, so the leader doesn't rotate. Other decisions are delivered as before, and after one behind
+// the checkpoint the view restarts after the checkpoint.
 func TestDecidedProposalIsNotDeliveredAgain(t *testing.T) {
 	view := &View{Number: 2, LeaderID: 3, abortChan: make(chan struct{})}
 	controller := newRotatingController(t, view)
@@ -278,6 +279,8 @@ func TestDecidedProposalIsNotDeliveredAgain(t *testing.T) {
 
 	pool := &removingPool{}
 	controller.RequestPool = pool
+	builder := withRecordingBuilder(t, controller)
+	controller.InFlight = &InFlightData{}
 
 	decided := decisionInView(t, view, 1, 5)
 	decided.requests = []types.RequestInfo{{ID: "1", ClientID: "alice"}}
@@ -297,6 +300,8 @@ func TestDecidedProposalIsNotDeliveredAgain(t *testing.T) {
 	controller.Checkpoint.Set(decisionInView(t, view, 1, 8).proposal, nil)
 	controller.decide(decisionInView(t, view, 1, 7))
 	require.Equal(t, 2, delivered, "a decision behind the checkpoint wasn't passed to Deliver")
+	require.Len(t, builder.views, 1)
+	require.Equal(t, uint64(9), builder.views[0].ProposalSequence, "the view didn't restart after the checkpoint")
 }
 
 // TestCarriedViewKeepsVotingAfterASync makes sure that a view that votes for its carried proposal keeps running when a
