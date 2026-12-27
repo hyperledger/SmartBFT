@@ -356,6 +356,9 @@ func (w *WriteAheadLogFile) Close() error {
 		}
 
 		w.logFile = nil
+	} else if w.dirFile != nil && !w.readMode {
+		// A failed file switch closed the writer, but the directory still needs closing.
+		errF = os.ErrClosed
 	}
 
 	w.headerBuff = nil
@@ -430,6 +433,10 @@ func (w *WriteAheadLogFile) append(record *protos.LogRecord) error {
 
 	if w.readMode {
 		return ErrReadOnly
+	}
+
+	if w.logFile == nil {
+		return os.ErrClosed
 	}
 
 	buf := make([]byte, 0, w.bufferSizeBytes)
@@ -664,7 +671,9 @@ func (w *WriteAheadLogFile) switchFiles() error {
 		return ErrReadOnly
 	}
 
-	if err = w.truncateAndCloseLogFile(); err != nil {
+	err = w.truncateAndCloseLogFile()
+	w.logFile = nil
+	if err != nil {
 		w.logger.Errorf("Failed to truncateAndCloseLogFile: %s", err)
 
 		return err
