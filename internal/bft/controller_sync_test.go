@@ -29,6 +29,11 @@ type stubSynchronizer struct {
 
 func (s *stubSynchronizer) Sync() types.SyncResponse { return s.response }
 
+// synchronizerFunc is a synchronizer that calls the function.
+type synchronizerFunc func() types.SyncResponse
+
+func (f synchronizerFunc) Sync() types.SyncResponse { return f() }
+
 // stubComm is a no-op implementation of api.Comm.
 type stubComm struct{}
 
@@ -127,6 +132,52 @@ func TestSyncDecisionsInView(t *testing.T) {
 		// state (getCurrentDecisionsInView), which is controllerDecisions+1.
 		require.Equal(t, controllerDecisions+1, decisions,
 			"DecisionsInView must be preserved when sync returns same height")
+	})
+
+	t.Run("same_height_after_decisions_the_view_did_not_count", func(t *testing.T) {
+		// A sync replaced the delivery of decisions while the view was stopped (MutuallyExclusiveDeliver), so the view
+		// didn't count them, and the decisions in the view come from the checkpoint.
+		c := newController(t, types.SyncResponse{
+			Latest: types.Decision{
+				Proposal: types.Proposal{
+					Metadata: MarshalOrPanic(&protos.ViewMetadata{
+						LatestSequence:  controllerSeq,
+						ViewId:          controllerView,
+						DecisionsInView: controllerDecisions,
+					}),
+				},
+			},
+		})
+		c.currDecisionsInView = 1
+
+		viewNum, seq, decisions, _ := c.sync()
+
+		require.Equal(t, controllerView, viewNum)
+		require.Equal(t, controllerSeq+1, seq)
+		require.Equal(t, controllerDecisions+1, decisions)
+	})
+
+	t.Run("same_height_of_a_later_view_the_view_did_not_count", func(t *testing.T) {
+		// As above, but the checkpoint is of a later view, and the synchronizer has only an earlier decision, of a view
+		// between them, so the node continues in the view of the checkpoint.
+		c := newController(t, types.SyncResponse{
+			Latest: types.Decision{
+				Proposal: types.Proposal{
+					Metadata: MarshalOrPanic(&protos.ViewMetadata{LatestSequence: controllerSeq - 1, ViewId: controllerView + 1}),
+				},
+			},
+		})
+		c.Checkpoint.Set(types.Proposal{
+			Metadata: MarshalOrPanic(&protos.ViewMetadata{LatestSequence: controllerSeq, ViewId: controllerView + 2, DecisionsInView: 3}),
+		}, nil)
+		c.ViewChanger = &ViewChanger{informChan: make(chan uint64, 1)}
+
+		viewNum, seq, decisions, _ := c.sync()
+
+		require.Equal(t, controllerView+2, viewNum)
+		require.Equal(t, controllerSeq+1, seq)
+		require.Equal(t, uint64(4), decisions)
+		require.Equal(t, controllerView+2, <-c.ViewChanger.informChan)
 	})
 
 	t.Run("higher_height_overrides_decisions", func(t *testing.T) {

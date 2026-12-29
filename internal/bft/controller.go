@@ -1162,12 +1162,19 @@ func (c *Controller) sync() (viewNum uint64, seq uint64, decisions uint64, carri
 			c.certifyCheckpoint()
 		}
 		c.verificationSequence.Store(uint64(latestDecision.Proposal.VerificationSequence))
-		newProposalSequence, newDecisionsInView = continuesAfter(latestDecisionMetadata, controllerViewNum, newDecisionsInView)
+	}
+	// The node continues after the checkpoint, in its view if that is later and with the decisions in the view up to it,
+	// even if the sync didn't advance it: a sync may have replaced the delivery of decisions while the view was stopped
+	// (MutuallyExclusiveDeliver), and the view didn't count them.
+	if lastDecision, _ := c.Checkpoint.Get(); len(lastDecision.GetMetadata()) > 0 {
+		checkpoint := c.metadataOf(lastDecision)
+		newViewNum = max(newViewNum, checkpoint.GetViewId())
+		newProposalSequence, newDecisionsInView = continuesAfter(checkpoint, controllerViewNum, newDecisionsInView)
 	}
 
 	if latestDecisionViewNum > controllerViewNum {
 		c.Logger.Infof("Synchronizer returned with view number %d while the controller is at view number %d", latestDecisionViewNum, controllerViewNum)
-		newViewNum = latestDecisionViewNum
+		newViewNum = max(newViewNum, latestDecisionViewNum)
 	}
 
 	// A decision of an earlier view than the controller's is still news if the controller didn't have it.

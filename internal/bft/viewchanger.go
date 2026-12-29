@@ -531,10 +531,7 @@ func (v *ViewChanger) getInFlight(lastDecision *protos.Proposal, inFlight *types
 		v.Logger.Panicf("%d The given last decision is nil", v.SelfID)
 		return nil
 	}
-	if lastDecision.Metadata == nil {
-		return proposal // this is the first proposal after genesis
-	}
-	lastDecisionMetadata := &protos.ViewMetadata{}
+	lastDecisionMetadata := &protos.ViewMetadata{} // empty after genesis, so at sequence 0
 	if err := proto.Unmarshal(lastDecision.GetMetadata(), lastDecisionMetadata); err != nil {
 		v.Logger.Panicf("Node %d is unable to unmarshal its own last decision metadata from checkpoint, err: %v", v.SelfID, err)
 	}

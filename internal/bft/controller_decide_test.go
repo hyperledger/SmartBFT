@@ -172,6 +172,40 @@ func TestControllerDecideViewBookkeeping(t *testing.T) {
 		require.Equal(t, controller.leaderID(), restarted.LeaderID)
 	})
 
+	t.Run("decision the checkpoint is past, of a view stopped while MutuallyExclusiveDeliver syncs", func(t *testing.T) {
+		// The view changer stops the view while MutuallyExclusiveDeliver syncs instead of delivering, so the view doesn't
+		// restart after the decision. The next sync restarts it, with the decisions in the view up to the checkpoint.
+		view := &View{Number: 2, LeaderID: 3, abortChan: make(chan struct{})}
+		controller := newRotatingController(t, view)
+		controller.InFlight = &InFlightData{}
+		controller.Deliver = &MutuallyExclusiveDeliver{C: controller}
+		synced, err := proto.Marshal(&protos.ViewMetadata{ViewId: 2, LatestSequence: 9, DecisionsInView: 3})
+		require.NoError(t, err)
+		response := types.SyncResponse{Latest: types.Decision{Proposal: types.Proposal{Metadata: synced}}}
+		controller.Synchronizer = synchronizerFunc(func() types.SyncResponse {
+			view.stop()
+			return response
+		})
+		checkpoint, err := proto.Marshal(&protos.ViewMetadata{ViewId: 2, LatestSequence: 7, DecisionsInView: 1})
+		require.NoError(t, err)
+		controller.Checkpoint.Set(types.Proposal{Metadata: checkpoint}, nil)
+
+		controller.decide(decisionInView(t, view, 2, 6))
+		require.Equal(t, uint64(9), controller.latestSeq())
+
+		controller.Synchronizer = &stubSynchronizer{response: response}
+		controller.Comm = &stubComm{}
+		controller.syncChan = make(chan struct{}, 1)
+		collector := &StateCollector{SelfID: 3, N: 4, Logger: controller.Logger, CollectTimeout: time.Millisecond}
+		collector.Start()
+		t.Cleanup(collector.Stop)
+		controller.Collector = collector
+		viewNum, seq, decisions, _ := controller.sync()
+		require.Equal(t, uint64(2), viewNum)
+		require.Equal(t, uint64(10), seq)
+		require.Equal(t, uint64(4), decisions, "the view restarts with the decisions it counted, not those up to the checkpoint")
+	})
+
 	t.Run("decision the checkpoint is past, of a later view", func(t *testing.T) {
 		// As a sync does, the node moves to the view of the checkpoint, with the decisions in that view.
 		view := &View{Number: 2, LeaderID: 3, abortChan: make(chan struct{})}

@@ -1473,6 +1473,7 @@ func TestInFlightProposalInViewData(t *testing.T) {
 	for _, test := range []struct {
 		description    string
 		getInFlight    func() *bft.InFlightData
+		genesis        bool // the node has no last decision
 		expectInflight bool
 	}{
 		{
@@ -1515,6 +1516,22 @@ func TestInFlightProposalInViewData(t *testing.T) {
 			},
 			expectInflight: false,
 		},
+		{
+			description: "in flight is the first proposal after genesis",
+			getInFlight: func() *bft.InFlightData {
+				return inFlightAt(1)
+			},
+			genesis:        true,
+			expectInflight: true,
+		},
+		{
+			description: "in flight is more than one sequence after genesis",
+			getInFlight: func() *bft.InFlightData {
+				return inFlightAt(2)
+			},
+			genesis:        true,
+			expectInflight: false,
+		},
 	} {
 		t.Run(test.description, func(t *testing.T) {
 			comm := &mocks.CommMock{}
@@ -1538,7 +1555,12 @@ func TestInFlightProposalInViewData(t *testing.T) {
 			controller := &mocks.ViewController{}
 			expectAbortAndHold(controller)
 			checkpoint := types.Checkpoint{}
+			lastSequence := uint64(1)
 			checkpoint.Set(lastDecision, lastDecisionSignatures)
+			if test.genesis {
+				lastSequence = 0
+				checkpoint.Set(types.Proposal{}, nil)
+			}
 			state := &mocks.State{}
 			state.On("Save", mock.Anything, false).Return(nil)
 
@@ -1574,7 +1596,7 @@ func TestInFlightProposalInViewData(t *testing.T) {
 				require.False(t, viewData.GetInFlightPrepared(), "the view data says a proposal it doesn't have is prepared")
 			}
 			require.NotNil(t, viewData.GetLastDecision())
-			require.NoError(t, bft.ValidateInFlight(viewData.GetInFlightProposal(), 1), "the others reject the view data")
+			require.NoError(t, bft.ValidateInFlight(viewData.GetInFlightProposal(), lastSequence), "the others reject the view data")
 			comm.AssertCalled(t, "SendConsensus", uint64(1), mock.Anything)
 
 			vc.Stop()
