@@ -1556,10 +1556,11 @@ func TestInFlightProposalInViewData(t *testing.T) {
 			expectAbortAndHold(controller)
 			checkpoint := types.Checkpoint{}
 			lastSequence := uint64(1)
-			checkpoint.Set(lastDecision, lastDecisionSignatures)
 			if test.genesis {
 				lastSequence = 0
 				checkpoint.Set(types.Proposal{}, nil)
+			} else {
+				checkpoint.Set(lastDecision, lastDecisionSignatures)
 			}
 			state := &mocks.State{}
 			state.On("Save", mock.Anything, false).Return(nil)

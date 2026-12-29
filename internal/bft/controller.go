@@ -227,13 +227,14 @@ func (c *Controller) metadataOf(decision *protos.Proposal) *protos.ViewMetadata 
 	return md
 }
 
-// continuesAfter returns the sequence and the decisions in the view to continue with after the given decision. A
-// decision of an earlier view doesn't count in the view (countsInView), so the view keeps the decisions it has.
-func continuesAfter(decision *protos.ViewMetadata, view, decisions uint64) (seq, decisionsInView uint64) {
+// continuesAfter returns the view, the sequence and the decisions in the view to continue with after the given
+// decision: the decision's view if it is later than the given one. A decision of an earlier view doesn't count in the
+// view (countsInView), so the view keeps the decisions it has.
+func continuesAfter(decision *protos.ViewMetadata, view, decisions uint64) (newView, seq, decisionsInView uint64) {
 	if countsInView(decision, view) {
 		decisions = decision.GetDecisionsInView() + 1
 	}
-	return decision.GetLatestSequence() + 1, decisions
+	return max(view, decision.GetViewId()), decision.GetLatestSequence() + 1, decisions
 }
 
 func (c *Controller) currentViewStopped() bool {
@@ -580,12 +581,17 @@ func (c *Controller) changeView(newViewNumber uint64, newProposalSequence uint64
 // does, if a sync replaced the delivery and the checkpoint is past the decision, and then drops an in-flight proposal
 // the checkpoint is past. It holds syncLock, which every checkpoint write holds, and then viewTransitionLock, as sync
 // does, so the checkpoint it restarts after can't move before the view starts. It doesn't restart a view that was
-// replaced or stopped meanwhile. It returns whether it started a view, and in which view.
+// replaced or stopped meanwhile, or a controller that was closed. It returns whether it started a view, and in which view.
 func (c *Controller) restartAfterDecision(deciding Proposer, decided *protos.ViewMetadata, restart bool) (bool, uint64) {
 	c.syncLock.Lock()
 	defer c.syncLock.Unlock()
 	c.viewTransitionLock.Lock()
 	defer c.viewTransitionLock.Unlock()
+
+	// The view changer may have delivered a reconfiguration while the node waited for syncLock, which closed it.
+	if c.stopped() {
+		return false, 0
+	}
 
 	view := c.getCurrentViewNumber()
 	restartView, restartSeq, restartDecisions := view, decided.GetLatestSequence()+1, c.getCurrentDecisionsInView()
@@ -594,8 +600,7 @@ func (c *Controller) restartAfterDecision(deciding Proposer, decided *protos.Vie
 	behind := checkpoint.GetLatestSequence() > decided.GetLatestSequence()
 	if behind {
 		c.Logger.Infof("Node %d decided sequence %d, but the checkpoint is at sequence %d of view %d", c.ID, decided.GetLatestSequence(), checkpoint.GetLatestSequence(), checkpoint.GetViewId())
-		restartView = max(view, checkpoint.GetViewId())
-		restartSeq, restartDecisions = continuesAfter(checkpoint, view, restartDecisions)
+		restartView, restartSeq, restartDecisions = continuesAfter(checkpoint, view, restartDecisions)
 	}
 	if !restart && !behind {
 		return false, 0
@@ -1167,9 +1172,7 @@ func (c *Controller) sync() (viewNum uint64, seq uint64, decisions uint64, carri
 	// even if the sync didn't advance it: a sync may have replaced the delivery of decisions while the view was stopped
 	// (MutuallyExclusiveDeliver), and the view didn't count them.
 	if lastDecision, _ := c.Checkpoint.Get(); len(lastDecision.GetMetadata()) > 0 {
-		checkpoint := c.metadataOf(lastDecision)
-		newViewNum = max(newViewNum, checkpoint.GetViewId())
-		newProposalSequence, newDecisionsInView = continuesAfter(checkpoint, controllerViewNum, newDecisionsInView)
+		newViewNum, newProposalSequence, newDecisionsInView = continuesAfter(c.metadataOf(lastDecision), controllerViewNum, newDecisionsInView)
 	}
 
 	if latestDecisionViewNum > controllerViewNum {

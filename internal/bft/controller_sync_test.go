@@ -45,10 +45,10 @@ func (s *stubComm) BroadcastConsensus(m *protos.Message)             {}
 // TestSyncDecisionsInView tests that the sync() method returns the correct
 // DecisionsInView value in two scenarios:
 //   - same height: sync returns the same sequence as the controller, so
-//     newDecisionsInView must come from the controller's in-memory state
-//     (getCurrentDecisionsInView), not remain zero-initialized.
+//     newDecisionsInView comes from the checkpoint (+1), not remain
+//     zero-initialized.
 //   - higher height: sync returns a higher sequence, so newDecisionsInView
-//     is overridden from the sync response metadata (+1).
+//     comes from the sync response metadata (+1).
 func TestSyncDecisionsInView(t *testing.T) {
 	const (
 		controllerSeq       = uint64(2365908)
@@ -128,10 +128,9 @@ func TestSyncDecisionsInView(t *testing.T) {
 
 		require.Equal(t, controllerView, viewNum, "view number should be preserved")
 		require.Equal(t, controllerSeq+1, seq, "proposal sequence should be controllerSeq+1")
-		// newDecisionsInView should be initialized from the controller's in-memory
-		// state (getCurrentDecisionsInView), which is controllerDecisions+1.
+		// newDecisionsInView comes from the checkpoint, which is controllerDecisions, +1.
 		require.Equal(t, controllerDecisions+1, decisions,
-			"DecisionsInView must be preserved when sync returns same height")
+			"DecisionsInView must continue after the checkpoint when sync returns same height")
 	})
 
 	t.Run("same_height_after_decisions_the_view_did_not_count", func(t *testing.T) {

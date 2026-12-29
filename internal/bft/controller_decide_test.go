@@ -193,7 +193,6 @@ func TestControllerDecideViewBookkeeping(t *testing.T) {
 		controller.decide(decisionInView(t, view, 2, 6))
 		require.Equal(t, uint64(9), controller.latestSeq())
 
-		controller.Synchronizer = &stubSynchronizer{response: response}
 		controller.Comm = &stubComm{}
 		controller.syncChan = make(chan struct{}, 1)
 		collector := &StateCollector{SelfID: 3, N: 4, Logger: controller.Logger, CollectTimeout: time.Millisecond}
@@ -204,6 +203,27 @@ func TestControllerDecideViewBookkeeping(t *testing.T) {
 		require.Equal(t, uint64(2), viewNum)
 		require.Equal(t, uint64(10), seq)
 		require.Equal(t, uint64(4), decisions, "the view restarts with the decisions it counted, not those up to the checkpoint")
+	})
+
+	t.Run("decision the checkpoint is past, of a controller a reconfiguration closes meanwhile", func(t *testing.T) {
+		// The view changer delivers a reconfiguration while decide waits for syncLock, which closes the controller, so
+		// decide doesn't restart the view or the request timers. The controller closes when the node logs the rotation,
+		// after decide checked whether it is closed.
+		view := &View{Number: 2, LeaderID: 3, abortChan: make(chan struct{})}
+		controller := newRotatingController(t, view)
+		builder := restartsAfterTheCheckpoint(t, controller, &protos.ViewMetadata{ViewId: 2, LatestSequence: 9, DecisionsInView: 3})
+		basicLog, err := zap.NewDevelopment()
+		require.NoError(t, err)
+		controller.Logger = basicLog.WithOptions(zap.Hooks(func(entry zapcore.Entry) error {
+			if strings.Contains(entry.Message, "Rotating leader from") {
+				controller.close()
+			}
+			return nil
+		})).Sugar()
+
+		controller.decide(decisionInView(t, view, 2, 6))
+		require.Empty(t, builder.started(), "a closed controller started a view")
+		require.Zero(t, controller.RequestPool.(*timersPool).restarts, "a closed controller restarted the request timers")
 	})
 
 	t.Run("decision the checkpoint is past, of a later view", func(t *testing.T) {
