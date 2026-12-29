@@ -128,7 +128,8 @@ type Controller struct {
 	// aborting the old view and starting the new one: the abort would hit the
 	// already stopped old view and the new view would keep running. The lock
 	// also keeps the view number and the view consistent, since changeView
-	// sets them in separate steps.
+	// sets them in separate steps. A goroutine that holds it doesn't take
+	// syncLock: sync and restartAfterDecision take syncLock first.
 	viewTransitionLock sync.Mutex
 
 	// startSeq is the sequence the current view started at, and carried the proposal it started with there, or nil.
@@ -154,7 +155,8 @@ type Controller struct {
 	ViewSequences *atomic.Value
 
 	StartedWG *sync.WaitGroup
-	syncLock  sync.Mutex
+	// syncLock is held by every write of the checkpoint once the controller runs: sync and MutuallyExclusiveDeliver.
+	syncLock sync.Mutex
 
 	// unsupportedVersionSenders holds the senders of messages that were ignored for their protocol version,
 	// so that each is warned about once. It is bounded by the number of nodes.
@@ -576,10 +578,12 @@ func (c *Controller) changeView(newViewNumber uint64, newProposalSequence uint64
 
 // restartAfterDecision restarts the deciding view after the decision if restart, or after the checkpoint, as a sync
 // does, if a sync replaced the delivery and the checkpoint is past the decision, and then drops an in-flight proposal
-// the checkpoint is past. It reads the checkpoint under viewTransitionLock, so a decision the view changer delivered
-// while holding the lock is counted. It doesn't restart a view that was replaced or stopped meanwhile. It returns
-// whether it started a view, and in which view.
+// the checkpoint is past. It holds syncLock, which every checkpoint write holds, and then viewTransitionLock, as sync
+// does, so the checkpoint it restarts after can't move before the view starts. It doesn't restart a view that was
+// replaced or stopped meanwhile. It returns whether it started a view, and in which view.
 func (c *Controller) restartAfterDecision(deciding Proposer, decided *protos.ViewMetadata, restart bool) (bool, uint64) {
+	c.syncLock.Lock()
+	defer c.syncLock.Unlock()
 	c.viewTransitionLock.Lock()
 	defer c.viewTransitionLock.Unlock()
 

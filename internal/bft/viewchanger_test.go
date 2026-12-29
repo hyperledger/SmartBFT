@@ -1502,7 +1502,9 @@ func TestInFlightProposalInViewData(t *testing.T) {
 			// for example, the node decided past it by a sync, which didn't prune it
 			description: "in flight is before last decision",
 			getInFlight: func() *bft.InFlightData {
-				return inFlightAt(0)
+				inFlight := inFlightAt(0)
+				inFlight.StorePrepares(0, 0)
+				return inFlight
 			},
 			expectInflight: false,
 		},
@@ -1569,6 +1571,7 @@ func TestInFlightProposalInViewData(t *testing.T) {
 				require.NotNil(t, viewData.GetInFlightProposal())
 			} else {
 				require.Nil(t, viewData.GetInFlightProposal())
+				require.False(t, viewData.GetInFlightPrepared(), "the view data says a proposal it doesn't have is prepared")
 			}
 			require.NotNil(t, viewData.GetLastDecision())
 			require.NoError(t, bft.ValidateInFlight(viewData.GetInFlightProposal(), 1), "the others reject the view data")

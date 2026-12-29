@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hyperledger/SmartBFT/pkg/api"
+	"github.com/hyperledger/SmartBFT/pkg/metrics/disabled"
 	"github.com/hyperledger/SmartBFT/pkg/types"
 	protos "github.com/hyperledger/SmartBFT/smartbftprotos"
 	"github.com/stretchr/testify/require"
@@ -226,39 +228,45 @@ func TestControllerDecideViewBookkeeping(t *testing.T) {
 		require.Empty(t, controller.ViewChanger.informChan, "the view changer was told of a view the node didn't move to")
 	})
 
-	t.Run("decision the checkpoint is past, and moves further before the view can restart", func(t *testing.T) {
-		// The view changer delivers a decision while decide waits for viewTransitionLock, which the view changer may
-		// hold, so the view restarts after the checkpoint as it is once decide has the lock.
+	t.Run("decision the checkpoint is past, and the view changer delivers while the view restarts", func(t *testing.T) {
+		// When the node logs that the checkpoint is past the decision, the view changer delivers through
+		// MutuallyExclusiveDeliver. The delivery waits for syncLock, so the view restarts after the checkpoint the node read.
 		view := &View{Number: 2, LeaderID: 3, abortChan: make(chan struct{})}
 		controller := newRotatingController(t, view)
 		builder := restartsAfterTheCheckpoint(t, controller, &protos.ViewMetadata{ViewId: 2, LatestSequence: 9, DecisionsInView: 3})
-		deliver := controller.Deliver
-		delivered := make(chan struct{})
-		controller.Deliver = applicationFunc(func(proposal types.Proposal, signatures []types.Signature) types.Reconfig {
-			defer close(delivered)
-			return deliver.Deliver(proposal, signatures)
+		controller.Application = applicationFunc(func(types.Proposal, []types.Signature) types.Reconfig {
+			return types.Reconfig{}
 		})
+		controller.MetricsView = api.NewMetricsView(&disabled.Provider{})
 		later, err := proto.Marshal(&protos.ViewMetadata{ViewId: 2, LatestSequence: 12, DecisionsInView: 6})
 		require.NoError(t, err)
+		var syncLockHeld bool
+		delivered := make(chan struct{})
+		basicLog, err := zap.NewDevelopment()
+		require.NoError(t, err)
+		controller.Logger = basicLog.WithOptions(zap.Hooks(func(entry zapcore.Entry) error {
+			if strings.Contains(entry.Message, "but the checkpoint is at") {
+				if controller.syncLock.TryLock() {
+					controller.syncLock.Unlock()
+				} else {
+					syncLockHeld = true
+				}
+				go func() {
+					defer close(delivered)
+					(&MutuallyExclusiveDeliver{C: controller}).Deliver(types.Proposal{Metadata: later}, nil)
+				}()
+			}
+			return nil
+		})).Sugar()
 
-		decision := decisionInView(t, view, 2, 6)
-		controller.viewTransitionLock.Lock()
-		decided := make(chan struct{})
-		go func() {
-			defer close(decided)
-			controller.decide(decision)
-		}()
+		controller.decide(decisionInView(t, view, 2, 6))
+		require.True(t, syncLockHeld, "the view changer could deliver between the checkpoint read and the restart")
 		<-delivered
-		time.Sleep(100 * time.Millisecond) // decide goes on until it needs the lock
-		controller.Checkpoint.Set(types.Proposal{Metadata: later}, nil)
-		controller.viewTransitionLock.Unlock()
-		<-decided
-
 		require.Equal(t, []uint64{2}, builder.started())
 		restarted := builder.views[0]
-		require.Equal(t, uint64(13), restarted.ProposalSequence, "the view restarted after an earlier checkpoint")
-		require.Equal(t, uint64(7), restarted.DecisionsInView)
-		require.Equal(t, controller.leaderID(), restarted.LeaderID)
+		require.Equal(t, uint64(10), restarted.ProposalSequence)
+		require.Equal(t, uint64(4), restarted.DecisionsInView)
+		require.Equal(t, uint64(12), controller.latestSeq(), "the view changer's delivery was lost")
 	})
 
 	t.Run("decision the checkpoint is past, without leader rotation", func(t *testing.T) {

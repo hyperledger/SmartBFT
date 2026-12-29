@@ -493,7 +493,7 @@ func (v *ViewChanger) prepareViewDataMsg() *protos.Message {
 		LastDecision:           lastDecision,
 		LastDecisionSignatures: lastDecisionSignatures,
 		InFlightProposal:       inFlight,
-		InFlightPrepared:       prepared,
+		InFlightPrepared:       prepared && inFlight != nil,
 	}
 	vdBytes := MarshalOrPanic(vd)
 	sig := v.Signer.Sign(vdBytes)
