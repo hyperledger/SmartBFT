@@ -1071,12 +1071,14 @@ func TestASyncWithAReconfigLeavesTheCheckpointToStart(t *testing.T) {
 					Latest:   types.Decision{Proposal: decided, CommitView: &commitView, Signatures: test.signatures},
 					Reconfig: types.ReconfigSync{InReplicatedDecisions: true},
 				}},
+				stopChan: make(chan struct{}),
 			}
 
 			(&MutuallyExclusiveDeliver{C: controller}).Deliver(decided, nil)
 
 			_, sigs := checkpoint.Get()
 			require.Equal(t, test.signatures, signaturesFromProto(sigs))
+			require.True(t, controller.stopped(), "the reconfiguration didn't close the controller")
 		})
 	}
 }

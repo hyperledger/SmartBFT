@@ -588,7 +588,7 @@ func (c *Controller) restartAfterDecision(deciding Proposer, decided *protos.Vie
 	c.viewTransitionLock.Lock()
 	defer c.viewTransitionLock.Unlock()
 
-	// The view changer may have delivered a reconfiguration while the node waited for syncLock, which closed it.
+	// The view changer may have delivered a reconfiguration while the node waited for syncLock, closing the controller.
 	if c.stopped() {
 		return false, 0
 	}
@@ -1081,6 +1081,10 @@ func (c *Controller) decide(d decision) {
 		}
 		c.Logger.Debugf("Restarting timers in request pool due to the view restart")
 		c.RequestPool.RestartTimers()
+	}
+	// A reconfiguration may have closed the controller meanwhile (see MutuallyExclusiveDeliver).
+	if c.stopped() {
+		return
 	}
 	c.MaybePruneRevokedRequests()
 	if iAm, _ := c.iAmTheLeader(); iAm {
@@ -1605,6 +1609,9 @@ func withProtocolVersion(m *protos.Message) *protos.Message {
 	return &protos.Message{Content: m.GetContent(), Version: types.ProtocolVersion}
 }
 
+// MutuallyExclusiveDeliver delivers decisions to the application under syncLock, for the controller and the view
+// changer. A decision or a sync that brings a reconfiguration closes the controller before syncLock is released, so
+// the controller doesn't start a view with the old configuration while the node reconfigures.
 type MutuallyExclusiveDeliver struct {
 	C *Controller
 }
@@ -1631,11 +1638,11 @@ func (med *MutuallyExclusiveDeliver) Deliver(proposal types.Proposal, signature 
 		if !syncResult.Reconfig.InReplicatedDecisions {
 			med.C.certifyCheckpoint()
 		}
-		return types.Reconfig{
+		return med.closeOnReconfig(types.Reconfig{
 			CurrentNodes:     syncResult.Reconfig.CurrentNodes,
 			InLatestDecision: syncResult.Reconfig.InReplicatedDecisions,
 			CurrentConfig:    syncResult.Reconfig.CurrentConfig,
-		}
+		})
 	}
 
 	begin := time.Now()
@@ -1645,6 +1652,14 @@ func (med *MutuallyExclusiveDeliver) Deliver(proposal types.Proposal, signature 
 	// Only set the proposal in case it is later than the already known checkpoint.
 	med.C.Checkpoint.Set(proposal, signature)
 
+	return med.closeOnReconfig(result)
+}
+
+// closeOnReconfig closes the controller if the result is a reconfiguration. The caller holds syncLock.
+func (med *MutuallyExclusiveDeliver) closeOnReconfig(result types.Reconfig) types.Reconfig {
+	if result.InLatestDecision {
+		med.C.close()
+	}
 	return result
 }
 

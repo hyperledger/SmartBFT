@@ -202,28 +202,38 @@ func TestControllerDecideViewBookkeeping(t *testing.T) {
 		viewNum, seq, decisions, _ := controller.sync()
 		require.Equal(t, uint64(2), viewNum)
 		require.Equal(t, uint64(10), seq)
-		require.Equal(t, uint64(4), decisions, "the view restarts with the decisions it counted, not those up to the checkpoint")
+		require.Equal(t, uint64(4), decisions, "the view restarts with the decisions up to the checkpoint")
 	})
 
 	t.Run("decision the checkpoint is past, of a controller a reconfiguration closes meanwhile", func(t *testing.T) {
-		// The view changer delivers a reconfiguration while decide waits for syncLock, which closes the controller, so
-		// decide doesn't restart the view or the request timers. The controller closes when the node logs the rotation,
-		// after decide checked whether it is closed.
-		view := &View{Number: 2, LeaderID: 3, abortChan: make(chan struct{})}
-		controller := newRotatingController(t, view)
-		builder := restartsAfterTheCheckpoint(t, controller, &protos.ViewMetadata{ViewId: 2, LatestSequence: 9, DecisionsInView: 3})
+		// The view changer delivers a reconfiguration through MutuallyExclusiveDeliver after decide checked whether the
+		// controller is closed, when the node logs whether to rotate the leader, and before decide gets syncLock. The
+		// controller closes, so decide doesn't restart the view or the request timers, and the leader doesn't propose.
+		view := &View{abortChan: make(chan struct{})}
+		controller := newDecidingController(t, view)
+		builder := restartsAfterTheCheckpoint(t, controller, &protos.ViewMetadata{LatestSequence: 3, DecisionsInView: 2})
+		controller.Application = applicationFunc(func(types.Proposal, []types.Signature) types.Reconfig {
+			return types.Reconfig{InLatestDecision: true}
+		})
+		controller.MetricsView = api.NewMetricsView(&disabled.Provider{})
+		reconfig, err := proto.Marshal(&protos.ViewMetadata{LatestSequence: 4, DecisionsInView: 3})
+		require.NoError(t, err)
+		var delivered bool
 		basicLog, err := zap.NewDevelopment()
 		require.NoError(t, err)
 		controller.Logger = basicLog.WithOptions(zap.Hooks(func(entry zapcore.Entry) error {
-			if strings.Contains(entry.Message, "Rotating leader from") {
-				controller.close()
+			if strings.Contains(entry.Message, "decisionsPerLeader(") && !delivered {
+				delivered = true
+				(&MutuallyExclusiveDeliver{C: controller}).Deliver(types.Proposal{Metadata: reconfig}, nil)
 			}
 			return nil
 		})).Sugar()
 
-		controller.decide(decisionInView(t, view, 2, 6))
+		controller.decide(decisionInView(t, view, 0, 1))
+		require.True(t, delivered)
 		require.Empty(t, builder.started(), "a closed controller started a view")
 		require.Zero(t, controller.RequestPool.(*timersPool).restarts, "a closed controller restarted the request timers")
+		require.Empty(t, controller.leaderToken, "a closed controller took the leader token")
 	})
 
 	t.Run("decision the checkpoint is past, of a later view", func(t *testing.T) {
