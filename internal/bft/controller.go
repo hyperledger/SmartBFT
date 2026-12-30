@@ -1625,6 +1625,13 @@ func (med *MutuallyExclusiveDeliver) Deliver(proposal types.Proposal, signature 
 	med.C.syncLock.Lock()
 	defer med.C.syncLock.Unlock()
 
+	// A reconfiguration closed the controller while this delivery waited for syncLock. The node restarts from the
+	// checkpoint, and delivering or syncing now could bring a second reconfiguration, whose send to Consensus would
+	// block while Consensus waits for the view changer to stop.
+	if med.C.stopped() {
+		return types.Reconfig{}
+	}
+
 	// Fetch latest sequence from the latest checkpoint and compare it to the proposal that is about to be committed (pending).
 	// If the pending proposal's sequence has already been committed in the past,
 	// do not proceed to commit the proposal, but instead invoke a sync and update the checkpoint once more

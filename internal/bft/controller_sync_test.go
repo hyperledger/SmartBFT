@@ -1091,6 +1091,32 @@ type recordingComm struct {
 
 func (c *recordingComm) SendConsensus(_ uint64, m *protos.Message) { c.sent = append(c.sent, m) }
 
+// TestDeliverOfAClosedControllerDoesNothing makes sure that a delivery that waited for syncLock while a reconfiguration
+// closed the controller neither delivers nor syncs: a second reconfiguration would block the view changer on
+// Consensus, which waits for the view changer to stop.
+func TestDeliverOfAClosedControllerDoesNothing(t *testing.T) {
+	for _, latest := range []uint64{4, 5} { // a delivery, and a sync, since the checkpoint is at sequence 5
+		controller := &Controller{
+			Logger:     newQuietLogger(),
+			Checkpoint: &types.Checkpoint{},
+			Application: applicationFunc(func(types.Proposal, []types.Signature) types.Reconfig {
+				t.Fatal("a closed controller delivered")
+				return types.Reconfig{}
+			}),
+			Synchronizer: synchronizerFunc(func() types.SyncResponse {
+				t.Fatal("a closed controller synced")
+				return types.SyncResponse{}
+			}),
+			stopChan: make(chan struct{}),
+		}
+		controller.Checkpoint.Set(types.Proposal{Metadata: MarshalOrPanic(&protos.ViewMetadata{LatestSequence: latest})}, nil)
+		controller.close()
+
+		reconfig := (&MutuallyExclusiveDeliver{C: controller}).Deliver(types.Proposal{Metadata: MarshalOrPanic(&protos.ViewMetadata{LatestSequence: 5})}, nil)
+		require.False(t, reconfig.InLatestDecision)
+	}
+}
+
 // TestStateTransferResponseCarriesTheProposal makes sure that a node answers a state request with the view and sequence
 // its view published, and the proposal the view carried into that sequence, if any.
 func TestStateTransferResponseCarriesTheProposal(t *testing.T) {
