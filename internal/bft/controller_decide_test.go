@@ -304,11 +304,17 @@ func TestControllerDecideViewBookkeeping(t *testing.T) {
 		controller.MetricsView = api.NewMetricsView(&disabled.Provider{})
 		later, err := proto.Marshal(&protos.ViewMetadata{ViewId: 2, LatestSequence: 12, DecisionsInView: 6})
 		require.NoError(t, err)
-		var syncLockHeld bool
+		var syncLockHeld, timersRestartedWithoutLock bool
 		delivered := make(chan struct{})
 		basicLog, err := zap.NewDevelopment()
 		require.NoError(t, err)
 		controller.Logger = basicLog.WithOptions(zap.Hooks(func(entry zapcore.Entry) error {
+			if strings.Contains(entry.Message, "Restarting timers in request pool") {
+				if controller.syncLock.TryLock() {
+					controller.syncLock.Unlock()
+					timersRestartedWithoutLock = true
+				}
+			}
 			if strings.Contains(entry.Message, "but the checkpoint is at") {
 				if controller.syncLock.TryLock() {
 					controller.syncLock.Unlock()
@@ -325,6 +331,7 @@ func TestControllerDecideViewBookkeeping(t *testing.T) {
 
 		controller.decide(decisionInView(t, view, 2, 6))
 		require.True(t, syncLockHeld, "the view changer could deliver between the checkpoint read and the restart")
+		require.False(t, timersRestartedWithoutLock, "a reconfiguration could close the controller before the timers restart")
 		<-delivered
 		require.Equal(t, []uint64{2}, builder.started())
 		restarted := builder.views[0]

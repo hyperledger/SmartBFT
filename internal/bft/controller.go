@@ -621,6 +621,9 @@ func (c *Controller) restartAfterDecision(deciding Proposer, decided *protos.Vie
 	if behind {
 		c.maybePruneInFlight(checkpoint)
 	}
+	// Under syncLock, so a reconfiguration doesn't close the controller and stop the timers before they restart.
+	c.Logger.Debugf("Restarting timers in request pool due to the view restart")
+	c.RequestPool.RestartTimers()
 	return true, restartView
 }
 
@@ -1079,8 +1082,6 @@ func (c *Controller) decide(d decision) {
 		if restartView > view {
 			c.ViewChanger.InformNewView(restartView)
 		}
-		c.Logger.Debugf("Restarting timers in request pool due to the view restart")
-		c.RequestPool.RestartTimers()
 	}
 	// A reconfiguration may have closed the controller meanwhile (see MutuallyExclusiveDeliver).
 	if c.stopped() {
