@@ -417,11 +417,17 @@ func (ifp *InFlightData) StorePrepares(view, seq uint64) {
 	ifp.v = &inFlightProposalData{proposal: p, prepared: true, at: at}
 }
 
-func (ifp *InFlightData) clear() {
+// clearIfStill clears the in-flight proposal if it is still the given one, which InFlightProposal returned, and returns
+// whether it did. Storing a proposal replaces it with a new one, also when it is the same proposal again.
+func (ifp *InFlightData) clearIfStill(prop *types.Proposal) bool {
 	ifp.lock.Lock()
 	defer ifp.lock.Unlock()
 
+	if ifp.v == nil || ifp.v.proposal != prop {
+		return false
+	}
 	ifp.v = nil
+	return true
 }
 
 // ProposalMaker implements ProposerBuilder

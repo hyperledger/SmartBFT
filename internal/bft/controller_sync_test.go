@@ -29,6 +29,11 @@ type stubSynchronizer struct {
 
 func (s *stubSynchronizer) Sync() types.SyncResponse { return s.response }
 
+// synchronizerFunc is a synchronizer that calls the function.
+type synchronizerFunc func() types.SyncResponse
+
+func (f synchronizerFunc) Sync() types.SyncResponse { return f() }
+
 // stubComm is a no-op implementation of api.Comm.
 type stubComm struct{}
 
@@ -40,10 +45,10 @@ func (s *stubComm) BroadcastConsensus(m *protos.Message)             {}
 // TestSyncDecisionsInView tests that the sync() method returns the correct
 // DecisionsInView value in two scenarios:
 //   - same height: sync returns the same sequence as the controller, so
-//     newDecisionsInView must come from the controller's in-memory state
-//     (getCurrentDecisionsInView), not remain zero-initialized.
+//     newDecisionsInView comes from the checkpoint (+1), not remain
+//     zero-initialized.
 //   - higher height: sync returns a higher sequence, so newDecisionsInView
-//     is overridden from the sync response metadata (+1).
+//     comes from the sync response metadata (+1).
 func TestSyncDecisionsInView(t *testing.T) {
 	const (
 		controllerSeq       = uint64(2365908)
@@ -123,10 +128,55 @@ func TestSyncDecisionsInView(t *testing.T) {
 
 		require.Equal(t, controllerView, viewNum, "view number should be preserved")
 		require.Equal(t, controllerSeq+1, seq, "proposal sequence should be controllerSeq+1")
-		// newDecisionsInView should be initialized from the controller's in-memory
-		// state (getCurrentDecisionsInView), which is controllerDecisions+1.
+		// newDecisionsInView comes from the checkpoint, which is controllerDecisions, +1.
 		require.Equal(t, controllerDecisions+1, decisions,
-			"DecisionsInView must be preserved when sync returns same height")
+			"DecisionsInView must continue after the checkpoint when sync returns same height")
+	})
+
+	t.Run("same_height_after_decisions_the_view_did_not_count", func(t *testing.T) {
+		// A sync replaced the delivery of decisions while the view was stopped (MutuallyExclusiveDeliver), so the view
+		// didn't count them, and the decisions in the view come from the checkpoint.
+		c := newController(t, types.SyncResponse{
+			Latest: types.Decision{
+				Proposal: types.Proposal{
+					Metadata: MarshalOrPanic(&protos.ViewMetadata{
+						LatestSequence:  controllerSeq,
+						ViewId:          controllerView,
+						DecisionsInView: controllerDecisions,
+					}),
+				},
+			},
+		})
+		c.currDecisionsInView = 1
+
+		viewNum, seq, decisions, _ := c.sync()
+
+		require.Equal(t, controllerView, viewNum)
+		require.Equal(t, controllerSeq+1, seq)
+		require.Equal(t, controllerDecisions+1, decisions)
+	})
+
+	t.Run("same_height_of_a_later_view_the_view_did_not_count", func(t *testing.T) {
+		// As above, but the checkpoint is of a later view, and the synchronizer has only an earlier decision, of a view
+		// between them, so the node continues in the view of the checkpoint.
+		c := newController(t, types.SyncResponse{
+			Latest: types.Decision{
+				Proposal: types.Proposal{
+					Metadata: MarshalOrPanic(&protos.ViewMetadata{LatestSequence: controllerSeq - 1, ViewId: controllerView + 1}),
+				},
+			},
+		})
+		c.Checkpoint.Set(types.Proposal{
+			Metadata: MarshalOrPanic(&protos.ViewMetadata{LatestSequence: controllerSeq, ViewId: controllerView + 2, DecisionsInView: 3}),
+		}, nil)
+		c.ViewChanger = &ViewChanger{informChan: make(chan uint64, 1)}
+
+		viewNum, seq, decisions, _ := c.sync()
+
+		require.Equal(t, controllerView+2, viewNum)
+		require.Equal(t, controllerSeq+1, seq)
+		require.Equal(t, uint64(4), decisions)
+		require.Equal(t, controllerView+2, <-c.ViewChanger.informChan)
 	})
 
 	t.Run("higher_height_overrides_decisions", func(t *testing.T) {
@@ -1021,12 +1071,14 @@ func TestASyncWithAReconfigLeavesTheCheckpointToStart(t *testing.T) {
 					Latest:   types.Decision{Proposal: decided, CommitView: &commitView, Signatures: test.signatures},
 					Reconfig: types.ReconfigSync{InReplicatedDecisions: true},
 				}},
+				stopChan: make(chan struct{}),
 			}
 
 			(&MutuallyExclusiveDeliver{C: controller}).Deliver(decided, nil)
 
 			_, sigs := checkpoint.Get()
 			require.Equal(t, test.signatures, signaturesFromProto(sigs))
+			require.True(t, controller.stopped(), "the reconfiguration didn't close the controller")
 		})
 	}
 }
@@ -1038,6 +1090,32 @@ type recordingComm struct {
 }
 
 func (c *recordingComm) SendConsensus(_ uint64, m *protos.Message) { c.sent = append(c.sent, m) }
+
+// TestDeliverOfAClosedControllerDoesNothing makes sure that a delivery that waited for syncLock while a reconfiguration
+// closed the controller neither delivers nor syncs: a second reconfiguration would block the view changer on
+// Consensus, which waits for the view changer to stop.
+func TestDeliverOfAClosedControllerDoesNothing(t *testing.T) {
+	for _, latest := range []uint64{4, 5} { // a delivery, and a sync, since the checkpoint is at sequence 5
+		controller := &Controller{
+			Logger:     newQuietLogger(),
+			Checkpoint: &types.Checkpoint{},
+			Application: applicationFunc(func(types.Proposal, []types.Signature) types.Reconfig {
+				t.Fatal("a closed controller delivered")
+				return types.Reconfig{}
+			}),
+			Synchronizer: synchronizerFunc(func() types.SyncResponse {
+				t.Fatal("a closed controller synced")
+				return types.SyncResponse{}
+			}),
+			stopChan: make(chan struct{}),
+		}
+		controller.Checkpoint.Set(types.Proposal{Metadata: MarshalOrPanic(&protos.ViewMetadata{LatestSequence: latest})}, nil)
+		controller.close()
+
+		reconfig := (&MutuallyExclusiveDeliver{C: controller}).Deliver(types.Proposal{Metadata: MarshalOrPanic(&protos.ViewMetadata{LatestSequence: 5})}, nil)
+		require.False(t, reconfig.InLatestDecision)
+	}
+}
 
 // TestStateTransferResponseCarriesTheProposal makes sure that a node answers a state request with the view and sequence
 // its view published, and the proposal the view carried into that sequence, if any.
